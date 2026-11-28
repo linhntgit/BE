@@ -1549,6 +1549,9 @@ def pdf_report_vknt(project: Project, run_index: int = -1, language: str = "vi")
     small_style = ParagraphStyle("StdSmall", fontName=font, fontSize=7.5, leading=10)
     bold_small = ParagraphStyle("StdBoldSmall", fontName=font, fontSize=7.5, leading=10, fontBold=True)
 
+    def table_header(*labels: str) -> list[Paragraph]:
+        return [Paragraph(escape(label), small_style) for label in labels]
+
     def p_text(val: str, style="Normal"):
         if REQ_USER_INPUT_PREFIX_VI in val or LEGACY_MISSING_VI in val or "[" in val:
             parts = val.split("[")
@@ -1588,7 +1591,7 @@ def pdf_report_vknt(project: Project, run_index: int = -1, language: str = "vi")
         elements.append(Paragraph("<b>Bảng S1. Thông số dược động học trung bình</b>", styles["Heading2"]))
         if c["pk_replicate_note"]:
             elements.append(p_text(c["pk_replicate_note"]))
-        s1_data = [["Thông số", "Thuốc", "TB cộng", "TB nhân", "SD", "CV (%)", "Min – Max"]]
+        s1_data = [table_header("Thông số", "Thuốc", "TB cộng", "TB nhân", "SD", "CV (%)", "Min – Max")]
         for r in c["pk_summary_s1"]:
             s1_data.append([
                 Paragraph(r["param"], small_style),
@@ -1614,7 +1617,7 @@ def pdf_report_vknt(project: Project, run_index: int = -1, language: str = "vi")
     # Bảng S3 (90% CI)
     if c["be_summary_table"]:
         elements.append(Paragraph("<b>Bảng S3. Kết quả xác định khoảng tin cậy 90%</b>", styles["Heading2"]))
-        s3_data = [["Thông số", "Tỉ số GMR (%)", "Khoảng tin cậy 90%", "Tiêu chuẩn chấp nhận", "Kết luận"]]
+        s3_data = [table_header("Thông số", "Tỉ số GMR (%)", "Khoảng tin cậy 90%", "Tiêu chuẩn chấp nhận", "Kết luận")]
         for r in c["be_summary_table"]:
             s3_data.append([
                 Paragraph(r["param"], bold_small),
@@ -1638,7 +1641,7 @@ def pdf_report_vknt(project: Project, run_index: int = -1, language: str = "vi")
     # Bảng 12 (Power_TOST)
     if c["be_power_table"]:
         elements.append(Paragraph("<b>Bảng 12. Kết quả giá trị Power (Power_TOST)</b>", styles["Heading2"]))
-        pow_data = [["Thông số", "Power_TOST (%)", "Tiêu chuẩn quy định", "Đánh giá"]]
+        pow_data = [table_header("Thông số", "Power_TOST (%)", "Tiêu chuẩn quy định", "Đánh giá")]
         for r in c["be_power_table"]:
             pow_data.append([
                 Paragraph(r["param"], bold_small),

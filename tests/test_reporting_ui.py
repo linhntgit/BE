@@ -7,12 +7,12 @@ from docx import Document
 from docx.oxml.ns import qn
 from streamlit.testing.v1 import AppTest
 
-from tests.conftest import open_be_page
 from be_app.branding import COPYRIGHT_NOTICE, DEVELOPER, software_attribution
 from be_app.persistence import ProjectStore, export_archive, import_archive
 from be_app.pipeline import run_analysis
 from be_app.report_template import build_report_outline
 from be_app.reporting import analysis_exports, blank_report_template, docx_report, pdf_report, report_content
+from tests.conftest import open_be_page
 
 
 @pytest.fixture(scope="module")
@@ -286,3 +286,50 @@ def test_streamlit_all_pages_and_workflow(tmp_path, monkeypatch):
         app.sidebar.radio[0].set_value(workflow).run()
         assert not app.exception, workflow
         assert not app.error, (workflow, [e.value for e in app.error])
+
+
+def test_full_be_exports_vietnamese_pdf_without_system_fonts(report_project, tmp_path, monkeypatch):
+    from base64 import b64decode
+
+    import fitz
+    from reportlab.pdfbase import pdfmetrics
+
+    from be_app import report_fonts, ui
+    from be_app.report_figures import _font
+
+    monkeypatch.setattr(report_fonts, "_WINDOWS_FONTS", tmp_path / "windows-fonts")
+    monkeypatch.setattr(report_fonts, "_LINUX_FONTS", tmp_path / "linux-fonts")
+    # Force loading the fallback even if another test already exported a PDF.
+    monkeypatch.setattr(pdfmetrics, "_fonts", dict(pdfmetrics._fonts))
+    monkeypatch.setattr(pdfmetrics, "_dynFaceNames", dict(pdfmetrics._dynFaceNames))
+    pdfmetrics._fonts.pop("BEUnicode", None)
+    assert _font(20).getname() == ("DejaVu Sans", "Book")
+    assert _font(20, bold=True).getname() == ("DejaVu Sans", "Bold")
+
+    database = ProjectStore(tmp_path / "report.sqlite")
+    database.save(report_project)
+    monkeypatch.setattr(ui, "store", lambda: database)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+    next(s for s in app.selectbox if s.label == "Nghiên cứu đã lưu").set_value(report_project.project_id).run()
+    next(b for b in app.button if b.label == "Mở nghiên cứu đã lưu").click().run()
+    assert app.sidebar.radio[0].value == "BE đầy đủ"
+    open_be_page(app, ui.PAGES[8])
+
+    for template, tag, heading in (
+        ("standard", "standard", "BÁO CÁO KẾT QUẢ NGHIÊN CỨU TƯƠNG ĐƯƠNG SINH HỌC"),
+        ("legacy", "summary", "BẢN DỰ THẢO — CHƯA ĐỦ ĐIỀU KIỆN NỘP CƠ QUAN QUẢN LÝ"),
+    ):
+        next(s for s in app.selectbox if s.label == "Mẫu báo cáo kết quả nghiên cứu").set_value(template).run()
+        next(b for b in app.button if b.label == "Tạo Word và PDF dự thảo").click().run()
+        assert not app.exception
+        assert not app.error, [error.value for error in app.error]
+        project = app.session_state.project
+        name = next(name for name in project.artifacts if name.endswith(".pdf") and f"_{tag}_vi_" in name)
+        assert name.replace(".pdf", ".docx") in project.artifacts
+        with fitz.open(stream=b64decode(project.artifacts[name]), filetype="pdf") as pdf:
+            assert heading in " ".join(pdf[0].get_text().split())
+            assert any("DejaVuSans" in font[3] and pdf.extract_font(font[0])[3] for font in pdf[0].get_fonts())
+            if template == "standard":
+                for label in ("TB cộng", "Tiêu chuẩn chấp nhận", "Tiêu chuẩn quy định", "Đánh giá"):
+                    assert any(page.search_for(label) for page in pdf), label
+        assert project.runs[-1]["snapshot_hash"] == report_project.runs[-1]["snapshot_hash"]

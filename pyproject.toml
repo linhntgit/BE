@@ -19,6 +19,9 @@ dev = ["pytest>=8,<10", "hypothesis>=6,<7", "ruff>=0.14", "mypy>=1.18", "pip-aud
 [tool.setuptools.packages.find]
 include = ["be_app*"]
 
+[tool.setuptools.package-data]
+be_app = ["fonts/*.ttf", "fonts/LICENSE_DEJAVU"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"

@@ -2,7 +2,6 @@
 
 import io
 import json
-from pathlib import Path
 from xml.sax.saxutils import escape
 
 import pandas as pd
@@ -16,8 +15,6 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import CondPageBreak, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 from reportlab.platypus import Image as PDFImage
 
@@ -25,9 +22,10 @@ from be_app.be_reporting import be_workbook
 from be_app.branding import software_attribution
 from be_app.domain import digest
 from be_app.imports import csv_bytes
-from be_app.persistence import Project, verify_project
 from be_app.nca_reporting import nca_workbook
+from be_app.persistence import Project, verify_project
 from be_app.report_figures import illustrative_figures, snapshot_figures
+from be_app.report_fonts import register_pdf_font
 from be_app.report_tables import report_tables
 from be_app.report_template import build_report_outline
 from be_app.report_vknt_template import blank_report_vknt, docx_report_vknt, pdf_report_vknt
@@ -577,14 +575,7 @@ def docx_report(
 
 
 def _register_pdf_font() -> str:
-    if "BEUnicode" in pdfmetrics.getRegisteredFontNames():
-        return "BEUnicode"
-    candidates = [Path("C:/Windows/Fonts/arial.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")]
-    for path in candidates:
-        if path.is_file():
-            pdfmetrics.registerFont(TTFont("BEUnicode", str(path)))
-            return "BEUnicode"
-    raise ValueError("Thiếu font Unicode Arial/DejaVuSans để xuất PDF tiếng Việt.")
+    return register_pdf_font("BEUnicode")
 
 
 def pdf_report(

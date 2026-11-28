@@ -9,13 +9,13 @@ from __future__ import annotations
 import io
 import math
 from collections import defaultdict
-from pathlib import Path
 from xml.sax.saxutils import escape
 
 from PIL import Image, ImageDraw
 
 from be_app.pk_analysis import CONCENTRATION_FACTORS
 from be_app.report_figures import _font
+from be_app.report_fonts import register_pdf_font
 
 SOURCES = (
     ("ICH E3 - Structure and Content of Clinical Study Reports",
@@ -449,8 +449,6 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import (
         BaseDocTemplate,
         Frame,
@@ -464,13 +462,7 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
     from reportlab.platypus import Image as PDFImage
     from reportlab.platypus.tableofcontents import TableOfContents
 
-    if "PKUnicode" not in pdfmetrics.getRegisteredFontNames():
-        paths = (Path("C:/Windows/Fonts/arial.ttf"),
-                 Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
-        source = next((candidate for candidate in paths if candidate.is_file()), None)
-        if source is None:
-            raise ValueError("Không tìm thấy font Unicode để xuất PDF tiếng Việt.")
-        pdfmetrics.registerFont(TTFont("PKUnicode", str(source)))
+    register_pdf_font("PKUnicode")
     normal = ParagraphStyle("PKBody", fontName="PKUnicode", fontSize=9, leading=14, spaceAfter=8)
     small = ParagraphStyle("PKSmall", parent=normal, fontSize=7.6, leading=11, spaceAfter=3)
     title = ParagraphStyle("PKTitle", parent=normal, fontSize=18, leading=25,

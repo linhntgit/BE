@@ -8,9 +8,10 @@ import io
 import math
 from collections import defaultdict
 from dataclasses import dataclass
-from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+
+from be_app.report_fonts import report_font_paths
 
 
 @dataclass(frozen=True)
@@ -30,14 +31,12 @@ MUTED = "#607384"
 
 
 def _font(size: int, *, bold: bool = False):
-    candidates = (
-        [Path("C:/Windows/Fonts/arialbd.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")]
-        if bold else
-        [Path("C:/Windows/Fonts/arial.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")]
-    )
-    for candidate in candidates:
-        if candidate.is_file():
-            return ImageFont.truetype(str(candidate), size)
+    for path in report_font_paths(bold=bold):
+        try:
+            if path.is_file():
+                return ImageFont.truetype(str(path), size)
+        except OSError:
+            continue
     return ImageFont.load_default()
 
 

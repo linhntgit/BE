@@ -93,7 +93,7 @@ Không triển khai qua mạng nhiều người khi chưa có authentication và
 Nếu không có uv, dùng venv và `python -m pip install -e ".[dev]"`; cách này không khóa
 dependency transitive như `uv.lock`. Không cần internet để phân tích sau khi đã cài.
 
-PDF tiếng Việt cần Arial trên Windows hoặc DejaVuSans trên Linux. Word dùng Arial.
+PDF tiếng Việt dùng Arial hoặc DejaVu Sans của hệ thống khi có sẵn, với DejaVu Sans đi kèm ứng dụng làm phông dự phòng. Word dùng Arial.
 
 ## Luồng thao tác
 
