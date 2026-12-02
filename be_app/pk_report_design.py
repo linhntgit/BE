@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import io
 import math
-from collections import defaultdict
 from xml.sax.saxutils import escape
 
-from PIL import Image, ImageDraw
+import pandas as pd
 
-from be_app.pk_analysis import CONCENTRATION_FACTORS
-from be_app.report_figures import _font
+from be_app.pk_charts import pk_profile_figures
+from be_app.publication_charts import publication_figure
 from be_app.report_fonts import register_pdf_font
+from be_app.report_layout import OutlinePDF, pdf_picture, style_word, word_figure
 
 SOURCES = (
     ("ICH E3 - Structure and Content of Clinical Study Reports",
@@ -127,132 +127,27 @@ def _limitations(snapshot: dict) -> list[str]:
     return unique or ["Không có cảnh báo ghi nhận trong bản snapshot."]
 
 
-def _report_figure(rows: list[dict], models: list[dict], profile_id: str,
-                   *, log: bool = False, residual: bool = False,
-                   concentration_factor: float = 1.0) -> bytes | None:
-    """Draw an actual-snapshot graph using Pillow; report generation needs no browser."""
-    points = sorted((r for r in rows if str(r.get("profile_id")) == profile_id),
-                    key=lambda r: float(r["time_h"]))
-    candidates = [m for m in models if str(m.get("profile_id")) == profile_id]
-    if not points or (residual and not candidates):
-        return None
-    w, h = 1280, 660
-    img = Image.new("RGB", (w, h), "white")
-    d = ImageDraw.Draw(img)
-    d.text((65, 22), f"Hồ sơ {profile_id} - " + (
-        "Phần dư mô hình" if residual else "Nồng độ theo thời gian (bán log)" if log
-        else "Nồng độ theo thời gian (tuyến tính)"), font=_font(29, bold=True), fill=NAVY)
-    left, top, right, bottom = 128, 100, 1170, 500
-    t_data = [float(row["time_h"]) for row in points]
-    # Observations retain the source unit; model predictions are in ng/mL.
-    observed = [(float(row["time_h"]), float(row["concentration"]) * concentration_factor)
-                for row in points if not row.get("blq") and row.get("concentration") is not None]
-    series: list[tuple[str, str, list[tuple[float, float]], bool]] = []
-    if not residual:
-        series.append(("Quan sát", BLUE, observed, True))
-        for item in candidates[:3]:
-            curve = [(float(t), float(c)) for t, c in zip(
-                item.get("time_h", []), item.get("predicted", []), strict=False)
-                if t is not None and c is not None]
-            series.append((f"Dự đoán {item.get('compartments')} ngăn", ORANGE, curve, False))
-    else:
-        for item in candidates[:3]:
-            curve = [(float(t), float(c)) for t, c in zip(
-                item.get("time_h", []), item.get("residuals", []), strict=False)
-                if t is not None and c is not None]
-            series.append((f"Phần dư {item.get('compartments')} ngăn", ORANGE, curve, True))
-    all_values = [y for _, _, curve, _ in series for _, y in curve
-                  if math.isfinite(y) and (y > 0 if log else True)]
-    if not all_values:
-        return None
-    ymin, ymax = min(all_values), max(all_values)
-    if residual:
-        extent = max(abs(ymin), abs(ymax), 1e-8) * 1.12
-        ymin, ymax = -extent, extent
-    elif log:
-        ymin, ymax = math.log10(ymin) - .15, math.log10(ymax) + .15
-    else:
-        ymin, ymax = min(0, ymin), max(ymax * 1.12, 1e-9)
-    times = t_data + [t for _, _, curve, _ in series for t, _ in curve]
-    tmin, tmax = min(times), max(times)
-    if tmax <= tmin:
-        tmax = tmin + 1
-    def xy(t: float, concentration: float) -> tuple[int, int]:
-        yy = math.log10(concentration) if log else concentration
-        return (round(left + (t-tmin)/(tmax-tmin)*(right-left)),
-                round(bottom - (yy-ymin)/(ymax-ymin)*(bottom-top)))
-    for i in range(6):
-        y = top + (bottom-top) * i/5
-        d.line([(left, y), (right, y)], fill=LIGHT, width=2)
-        value = ymax - (ymax-ymin) * i/5
-        if abs(value) < 1e-10:
-            value = 0.0
-        label = f"{10**value:.3g}" if log else f"{value:.3g}"
-        d.text((18, y-13), label, font=_font(19), fill=GRAY)
-        x = left + (right-left)*i/5
-        d.line([(x, top), (x, bottom)], fill="#EDF1F4", width=2)
-        d.text((x-27, bottom+10), f"{tmin+(tmax-tmin)*i/5:.3g}", font=_font(19), fill=GRAY)
-    if residual and ymin < 0 < ymax:
-        d.line([xy(tmin, 0), xy(tmax, 0)], fill=GRAY, width=3)
-    for _name, color, curve, marks in series:
-        valid = [(t, v) for t, v in curve if math.isfinite(t) and math.isfinite(v)
-                 and (v > 0 if log else True)]
-        if len(valid) > 1 and not residual:
-            d.line([xy(t, v) for t, v in valid], fill=color, width=4)
-        if marks:
-            for t, v in valid[:500]:
-                x, y = xy(t, v)
-                d.ellipse((x-4, y-4, x+4, y+4), fill=color)
-    blq = [(float(r["time_h"]), float(r.get("concentration") or 0))
-           for r in points if r.get("blq")]
-    if blq and not residual:
-        for t, _ in blq:
-            # A BLQ has no quantifiable ordinate, especially on a log axis.
-            x = round(left + (t - tmin) / (tmax - tmin) * (right - left))
-            d.line([(x-6, bottom-7), (x+6, bottom+5)], fill=GRAY, width=3)
-        d.text((735, 65), "BLQ: ký hiệu tại trục thời gian", font=_font(19), fill=GRAY)
-    d.text((528, 545), "Thời gian (giờ)", font=_font(23), fill=NAVY)
-    d.text((140, 65), "Nồng độ (ng/mL)" if not residual else "Phần dư (ng/mL)",
-           font=_font(21), fill=GRAY)
-    for idx, (name, color, _, _) in enumerate(series):
-        xlegend = 130 + (idx % 2) * 575
-        ylegend = 592 + (idx // 2) * 36
-        d.line([(xlegend, ylegend), (xlegend+34, ylegend)], fill=color, width=5)
-        d.text((xlegend+40, ylegend-13), name, font=_font(17), fill=GRAY)
-    output = io.BytesIO()
-    img.save(output, format="PNG", optimize=True)
-    return output.getvalue()
-
-
-def report_figures(snapshot: dict, limit: int = 6) -> list[tuple[str, bytes]]:
-    rows = snapshot.get("data") or []
-    grouped = defaultdict(list)
-    for item in rows:
-        grouped[str(item.get("profile_id", "?"))].append(item)
-    unit = (snapshot.get("settings") or {}).get("concentration_unit", "ng/mL")
-    factor = CONCENTRATION_FACTORS.get(unit, 1.0)
+def report_figures(snapshot: dict, limit: int | None = None) -> list[tuple[str, bytes]]:
+    data = pd.DataFrame(snapshot.get("data") or [])
+    if data.empty:
+        return []
     figures = []
-    for profile_id in sorted(grouped)[:limit]:
-        for log, residual, description in (
-            (False, False, "tuyến tính"), (True, False, "bán log"),
-            (False, True, "phần dư"),
-        ):
-            payload = _report_figure(grouped[profile_id], snapshot.get("models") or [],
-                                     profile_id, log=log, residual=residual,
-                                     concentration_factor=factor)
-            if payload:
-                figures.append((f"Hồ sơ {profile_id} - {description}", payload))
+    for profile_id in sorted(data.profile_id.unique())[:limit]:
+        for label, plot in pk_profile_figures(snapshot, profile_id, data):
+            figure = publication_figure(plot, f"Hồ sơ {profile_id} - {label}")
+            if figure is not None:
+                figures.append((figure.title, figure.png))
     return figures
 
 
-def _representative_rows(snapshot: dict, max_rows: int = 40) -> tuple[list[list[str]], int]:
+def _representative_rows(snapshot: dict) -> tuple[list[list[str]], int]:
     original = snapshot.get("data") or []
     unit = (snapshot.get("settings") or {}).get("concentration_unit", "ng/mL")
     table = [["Hồ sơ", "Giờ", f"Cplasma ({unit})", "BLQ"]]
-    for item in original[:max_rows]:
+    for item in original:
         table.append([str(item.get("profile_id", "")), shown(item.get("time_h")),
                       shown(item.get("concentration")), "Có" if item.get("blq") else "Không"])
-    return table, max(0, len(original) - max_rows)
+    return table, 0
 
 
 def _nca_summary(snapshot: dict) -> list[list[str]]:
@@ -288,15 +183,7 @@ def make_word(snapshot: dict, settings_rows: list[tuple[str, object]],
     figures = report_figures(snapshot)
     doc = Document()
     section = doc.sections[0]
-    section.page_height, section.page_width = Cm(29.7), Cm(21)
-    section.left_margin = section.right_margin = Cm(2)
-    section.top_margin = section.bottom_margin = Cm(2.1)
-    for name in ("Normal", "Title", "Heading 1", "Heading 2"):
-        style = doc.styles[name]
-        style.font.name = "Arial"
-        style.font.color.rgb = RGBColor.from_string("18324C" if name != "Normal" else "253647")
-        for attr in ("eastAsia", "cs"):
-            style.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:" + attr), "Arial")
+    style_word(doc)
     doc.styles["Normal"].font.size = Pt(10)
     doc.styles["Normal"].paragraph_format.space_after = Pt(6)
     doc.styles["Title"].font.size = Pt(22)
@@ -316,13 +203,16 @@ def make_word(snapshot: dict, settings_rows: list[tuple[str, object]],
         grid = doc.add_table(rows=1, cols=len(rows[0]))
         grid.autofit = False
         grid.style = "Table Grid"
+        weights = widths or [1] * len(rows[0])
+        widths = [16.2 * width / sum(weights) for width in weights]
+        for column, width in zip(grid.columns, widths, strict=True):
+            column.width = Cm(width)
         for idx, row in enumerate(rows):
             cells = grid.rows[0].cells if idx == 0 else grid.add_row().cells
             for j, (cell, val) in enumerate(zip(cells, row, strict=False)):
                 cell.text = str(val)
                 cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-                if widths:
-                    cell.width = Cm(widths[j])
+                cell.width = Cm(widths[j])
                 for p in cell.paragraphs:
                     p.paragraph_format.space_before = Pt(3)
                     p.paragraph_format.space_after = Pt(3)
@@ -413,24 +303,16 @@ def make_word(snapshot: dict, settings_rows: list[tuple[str, object]],
     if figures:
         for i, (caption, png) in enumerate(figures, 1):
             doc.add_heading(f"6.{i} {caption}", 2)
-            p = doc.add_paragraph()
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p.add_run().add_picture(io.BytesIO(png), width=Cm(16.6))
-            doc.add_paragraph(f"Hình {i}. Vẽ từ dữ liệu và mô hình trong snapshot; "
-                              "BLQ không được nối vào đường quan sát.")
+            word_figure(doc, png, f"Hình {i}. Nguồn: dữ liệu và mô hình trong snapshot.")
     else:
         doc.add_paragraph("Không có dữ liệu định lượng phù hợp để vẽ đồ thị.")
-    if len({str(r.get('profile_id')) for r in snapshot.get('data', [])}) > 6:
-        doc.add_paragraph("Chỉ thể hiện hình của 6 hồ sơ đầu; dữ liệu đầy đủ có trong Excel/JSON.")
     doc.add_heading(headings[6], 1)
     for warning_text in _limitations(snapshot):
         doc.add_paragraph(warning_text, style="List Bullet")
     doc.add_paragraph("Báo cáo cung cấp các tham số dược động học được tính toán từ bộ dữ liệu quan sát.")
     doc.add_heading(headings[7], 1)
-    rows, skipped = _representative_rows(snapshot)
+    rows, _ = _representative_rows(snapshot)
     table(rows)
-    if skipped:
-        doc.add_paragraph(f"Hiển thị 40 mẫu đầu; còn {skipped} mẫu trong Excel/JSON xuất cùng phiên.")
     doc.add_heading(headings[8], 1)
     doc.add_paragraph(f"SHA-256 bản ghi: {sha256}")
     for title, url in SOURCES:
@@ -459,7 +341,6 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
         Paragraph,
         TableStyle,
     )
-    from reportlab.platypus import Image as PDFImage
     from reportlab.platypus.tableofcontents import TableOfContents
 
     register_pdf_font("PKUnicode")
@@ -487,12 +368,14 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
             frame = Frame(self.leftMargin, self.bottomMargin, self.width, self.height,
                           leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
             self.addPageTemplates(PageTemplate(id="body", frames=frame, onPage=self.decorate))
-            self._heading_key = 0
+            self._outline_count = 0
+            self._outline_level = -1
 
         def beforeDocument(self):
             # multiBuild reruns the story until page numbers and TOC stabilize.
             # Bookmarks must retain the same keys on every layout pass.
-            self._heading_key = 0
+            self._outline_count = 0
+            self._outline_level = -1
 
         def decorate(self, canvas, document):
             canvas.saveState()
@@ -509,10 +392,8 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
         def afterFlowable(self, flowable):
             if isinstance(flowable, Paragraph) and flowable.style.name in ("PKHeading1", "PKHeading2"):
                 level = 0 if flowable.style.name == "PKHeading1" else 1
-                key = f"section_{self._heading_key}"
-                self._heading_key += 1
                 title_text = flowable.getPlainText()
-                self.canv.bookmarkPage(key)
+                key = OutlinePDF.add_heading_outline(self, level, title_text, flowable)
                 self.notify("TOCEntry", (level, title_text, self.page, key))
 
     def para(text: object, style=normal):
@@ -548,7 +429,7 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
     if figures:
         story.extend([
             para("BIỂU ĐỒ NỒNG ĐỘ MINH HOẠ TỪ DỮ LIỆU", cover_label),
-            PDFImage(io.BytesIO(figures[0][1]), width=15*cm, height=7.75*cm),
+            pdf_picture(figures[0][1], 15*cm),
             para("Đồ thị đầu tiên từ dữ liệu đã ghi nhận; nội dung chi tiết ở mục 6.", caption),
         ])
     story.extend([PageBreak(), para("MỤC LỤC", title)])
@@ -590,28 +471,26 @@ def make_pdf(snapshot: dict, settings_rows: list[tuple[str, object]],
                                 ["Điều kiện Jacobian", shown(model.get("jacobian_condition"))]], [8, 9]))
     else:
         story.append(para("Không yêu cầu hoặc chưa khớp mô hình ngăn."))
-    section(5)
     if figures:
         for i, (label, png) in enumerate(figures, 1):
-            graphic = PDFImage(io.BytesIO(png), width=16.5*cm, height=8.5*cm)
+            graphic = pdf_picture(png, 17*cm)
+            intro = [para(headings[5], h1)] if i == 1 else []
             story.append(KeepTogether([
+                *intro,
                 para(f"Hình {i}. {label}", h2),
                 graphic,
                 para("Hình dựa trên dữ liệu snapshot; "
                      "BLQ không được nối vào đường quan sát.", caption),
             ]))
     else:
+        section(5)
         story.append(para("Không có dữ liệu định lượng phù hợp để vẽ đồ thị."))
-    if len({str(r.get('profile_id')) for r in snapshot.get('data', [])}) > 6:
-        story.append(para("Chỉ hiển thị hình của 6 hồ sơ đầu; dữ liệu đầy đủ trong Excel/JSON."))
     section(6)
     story.extend(para(f"- {item}") for item in _limitations(snapshot))
     story.append(para("Báo cáo cung cấp các tham số dược động học được tính toán từ bộ dữ liệu quan sát."))
     section(7)
-    raw, skipped = _representative_rows(snapshot)
+    raw, _ = _representative_rows(snapshot)
     story.append(table(raw, [3, 3, 6, 5]))
-    if skipped:
-        story.append(para(f"Hiển thị 40 mẫu đầu; còn {skipped} mẫu trong Excel/JSON."))
     section(8)
     story.append(para(f"SHA-256: {sha256}"))
     story.extend(para(f"{label}: {url}") for label, url in SOURCES)

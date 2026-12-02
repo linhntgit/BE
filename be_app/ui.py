@@ -8,12 +8,19 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 from pydantic import ValidationError
 
 from be_app import __version__
+from be_app.analysis_report_content import (
+    analysis_exhibits,
+    concentration_views,
+    individual_figure,
+    mean_figure,
+    nca_profile_figure,
+    power_figure,
+    standalone_reports,
+)
 from be_app.be_reporting import (
     REVIEW_TABLE_SCHEMA,
     be_tables,
@@ -54,7 +61,7 @@ from be_app.quick_be_ui import quick_be_page
 from be_app.regulations import RULES, capability_for, planning_limits, scope_blockers
 from be_app.replicate import analyze_regulatory_be
 from be_app.replicate_planning import replicate_power
-from be_app.reporting import analysis_exports, blank_report_template, docx_report, pdf_report
+from be_app.reporting import analysis_exports, blank_report_template, report_pair
 from be_app.review import criterion_figures, forest_figure, residual_figures, terminal_figure, workflow_table
 from be_app.state import EDIT_COLUMNS, ProjectState, initialize_project_state, result_status
 from be_app.table_editor import (
@@ -742,7 +749,7 @@ def design_page(state):
         st.dataframe(pd.DataFrame(plan_rows), hide_index=True, column_config=table_column_config(plan_cols))
         render_table_legend(plan_cols, title="ℹ️ Chú thích chỉ tiêu bảng tính cỡ mẫu")
         if "curve" in plan:
-            st.plotly_chart(px.line(pd.DataFrame(plan["curve"]), x="n", y="Power", markers=True))
+            st.plotly_chart(power_figure(pd.DataFrame(plan["curve"])))
 
 
 def randomization_page(state):
@@ -796,6 +803,31 @@ def randomization_page(state):
             st.download_button(
                 "Tải lịch lấy mẫu Excel", files[1], "sampling_schedule.xlsx", on_click="ignore"
             )
+        schedule_key = ("schedule_documents", digest(project.allocation), times)
+        if st.button("Chuẩn bị Word và PDF phân nhóm và lịch lấy mẫu", key="prepare_schedule_documents"):
+            try:
+                frame = pd.DataFrame(project.allocation)
+                schedule = sample_schedule(
+                    frame.drop(columns=["sequence", "randomization_id", "screening_id"]),
+                    [float(x.strip()) for x in times.split(",")],
+                )
+                source = {"Nghiên cứu": project.study.study_id, "Thiết kế": project.study.design,
+                          "Mục đích": "Tài liệu nội bộ có thông tin phân nhóm."}
+                if project.study.is_demo:
+                    source["Dữ liệu"] = "Giả lập phục vụ đào tạo."
+                state.render_cache[schedule_key] = standalone_reports(
+                    "Danh sách phân nhóm và lịch lấy mẫu dự kiến", source,
+                    [("Danh sách phân nhóm", frame, ("subject_id", "period")),
+                     ("Lịch lấy mẫu dự kiến (giờ)", schedule, ("subject_id", "period"))],
+                )
+            except (ValueError, OSError, RuntimeError) as exc:
+                st.error(f"Không thể tạo tài liệu phân nhóm: {exc}")
+        documents = state.render_cache.get(schedule_key)
+        if documents:
+            for extension, document in zip(("docx", "pdf"), documents, strict=True):
+                st.download_button(f"Tải phân nhóm và lịch lấy mẫu ({extension.upper()})", document,
+                                   f"randomization_and_sampling.{extension}", on_click="ignore",
+                                   key=f"schedule_document_{extension}")
     st.caption("Actual time để trống; phân nhóm hạn chế truy cập. Bản local chưa có blinding/RBAC.")
 
 
@@ -1375,23 +1407,8 @@ def show_nca_results(results, key, state=None):
                 (logarithmic, True, "Bán log"),
             ):
                 with container:
-                    plotted = points[points.concentration > 0] if log_scale else points
-                    figure = go.Figure()
-                    figure.add_scatter(
-                        x=plotted.time, y=plotted.concentration, mode="lines+markers", name="Quan sát"
-                    )
-                    terminal = points[points.terminal]
-                    if not terminal.empty:
-                        figure.add_scatter(
-                            x=terminal.time, y=terminal.predicted, mode="lines+markers", name="Hồi quy λz"
-                        )
-                    figure.update_layout(
-                        title=label,
-                        xaxis_title="Thời gian (h)",
-                        yaxis_title="Nồng độ (ng/mL)",
-                        yaxis_type="log" if log_scale else "linear",
-                        height=340,
-                    )
+                    figure = nca_profile_figure(points, log_scale)
+                    figure.update_layout(title=label, height=340)
                     st.plotly_chart(figure, key=f"{key}_{log_scale}")
             st.dataframe(
                 points, hide_index=True, alt="Nồng độ, dự đoán, phần dư và diện tích tích lũy từng mẫu"
@@ -2229,6 +2246,26 @@ def endpoint_be_panel():
                 on_click="ignore",
                 disabled=stale,
             )
+            if not stale:
+                report_key = ("endpoint_documents", input_settings, digest(checked["provenance"]))
+                if st.button("Chuẩn bị báo cáo Word và PDF cho bảng PK", key="prepare_endpoint_documents"):
+                    run = {"be": checked["results"], "endpoint_data": checked["data"],
+                           "study": {"design": checked["study"].design}}
+                    source = {**checked["provenance"], "Quy tắc": checked["study"].rule_set_id,
+                              "Thiết kế": checked["study"].design, "Nguồn NCA": nca_reference}
+                    if checked["study"].is_demo:
+                        source["Mục đích"] = "Dữ liệu giả lập phục vụ kiểm tra thống kê."
+                    with st.spinner("Đang tạo báo cáo từ kết quả thống kê bảng PK"):
+                        owner.render_cache[report_key] = standalone_reports(
+                            "Báo cáo thống kê tương đương sinh học từ bảng PK", source,
+                            *analysis_exhibits(run),
+                        )
+                documents = owner.render_cache.get(report_key)
+                if documents:
+                    for extension, document in zip(("docx", "pdf"), documents, strict=True):
+                        st.download_button(f"Tải báo cáo bảng PK ({extension.upper()})", document,
+                                           f"BE_PK_statistics.{extension}", on_click="ignore",
+                                           key=f"endpoint_document_{extension}")
 
 
 def be_page(state):
@@ -2403,14 +2440,7 @@ def plots_page(state):
         return
     key = ("plot_data", run["analysis_run_id"])
     if key not in state.render_cache:
-        data = pd.DataFrame(run["validated_data"])
-        data.loc[data.blq_flag, "concentration"] = 0
-        mean = (
-            data.groupby(["treatment", "nominal_time_h"])
-            .concentration.agg(["mean", "std", "count"])
-            .reset_index()
-        )
-        state.render_cache[key] = (data, mean)
+        state.render_cache[key] = concentration_views(run["validated_data"])
     data, mean = state.render_cache[key]
     w = Widgets(state, "plot_view", "preferences")
     subject = w.select("subject", "Đối tượng", sorted(data.subject_id.unique()))
@@ -2418,34 +2448,10 @@ def plots_page(state):
         return
     semilog = w.check("semilog", "Thang bán log nồng độ")
     individual = data.loc[data.subject_id == subject]
-    if semilog:
-        individual = individual.loc[individual.concentration > 0]
     tab_pk, tab_be = st.tabs(["📈 Đường cong Nồng độ – Thời gian", "📊 Đồ thị Tương đương sinh học & Tiêu chí"])
     with tab_pk:
-        fig_ind = px.line(
-            individual.sort_values("actual_time_h"),
-            x="actual_time_h",
-            y="concentration",
-            color="treatment",
-            color_discrete_map={"T": "#1f77b4", "R": "#d62728"},
-            line_group="period",
-            markers=True,
-            log_y=semilog,
-            title=f"Đồ thị nồng độ cá thể — Đối tượng {subject}",
-            labels={"actual_time_h": "Thời gian (giờ)", "concentration": "Nồng độ Cplasma", "treatment": "Thuốc"},
-        )
-        fig_ind.update_layout(template="plotly_white", legend_title_text="Thuốc")
-        st.plotly_chart(fig_ind, width="stretch")
-
-        fig_mean = px.line(
-            mean, x="nominal_time_h", y="mean", error_y="std",
-            color="treatment",
-            color_discrete_map={"T": "#1f77b4", "R": "#d62728"},
-            title="Đồ thị nồng độ trung bình (Mean ± SD)",
-            labels={"nominal_time_h": "Thời gian quy định (giờ)", "mean": "Nồng độ trung bình", "treatment": "Thuốc"},
-        )
-        fig_mean.update_layout(template="plotly_white", legend_title_text="Thuốc")
-        st.plotly_chart(fig_mean, width="stretch")
+        st.plotly_chart(individual_figure(individual, subject, semilog), width="stretch")
+        st.plotly_chart(mean_figure(mean), width="stretch")
 
     with tab_be:
         st.plotly_chart(forest_figure(run["be"]), alt="GMR và CI90 với vùng giới hạn riêng của từng endpoint", width="stretch")
@@ -2623,14 +2629,15 @@ def reports_page(state):
                                format_func=lambda x: "Cần xử lý thêm" if x == "follow_up" else "Đã rà soát")
             if st.form_submit_button("Ghi nhận rà soát snapshot"):
                 save_project(project.record_review(run["snapshot_hash"], reviewer, evidence, outcome))
-    if st.button("Tạo Word và PDF dự thảo", disabled=stale):
-        word = docx_report(project, language=language, template=report_template_choice)
-        pdf = pdf_report(project, language=language, template=report_template_choice)
-        tag = "standard" if report_template_choice in ("standard", "vknt_tt91") else "summary"
-        stem = f"{len(project.runs)}_{tag}_{language}_{len(project.artifacts)}"
-        save_project(
-            project.attach_artifact(f"CSR_{stem}.docx", word).attach_artifact(f"CSR_{stem}.pdf", pdf)
-        )
+    if st.button("Tạo Word và PDF dự thảo", disabled=stale, key="generate_be_report"):
+        try:
+            word, pdf = report_pair(project, language=language, template=report_template_choice)
+        except (ValueError, OSError, RuntimeError) as exc:
+            st.error(f"Không thể tạo báo cáo: {exc}")
+        else:
+            tag = "standard" if report_template_choice in ("standard", "vknt_tt91") else "summary"
+            stem = f"{len(project.runs)}_{tag}_{language}_{len(project.artifacts)}"
+            save_project(project.attach_artifact(f"CSR_{stem}.docx", word).attach_artifact(f"CSR_{stem}.pdf", pdf))
     if st.button("Chuẩn bị datasets và manifest", disabled=stale):
         state.render_cache[export_key] = analysis_exports(project)
     if not stale:

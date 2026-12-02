@@ -1,8 +1,11 @@
 """Exercise the independent Quick BE workflow in Streamlit without a project."""
 
+import io
 from pathlib import Path
 
 import pandas as pd
+import pymupdf
+from docx import Document
 from streamlit.testing.v1 import AppTest
 
 from be_app.persistence import ProjectStore
@@ -71,6 +74,13 @@ def test_quick_be_upload_runs_without_creating_a_project_and_invalidates_old_res
     assert app.session_state["project"] is None
     assert not any("PASS" in line.value for line in app.success)
     assert any("NOT EVALUABLE" in line.value for line in app.error)
+    next(button for button in app.button if button.key == "quick_prepare_documents").click().run()
+    assert not app.exception
+    identity, (word, pdf) = app.session_state["quick_documents_cached"]
+    assert identity == app.session_state["quick_be_result"][0]
+    assert any(p.style.name == "Heading 2" and "Tmax" in p.text for p in Document(io.BytesIO(word)).paragraphs)
+    with pymupdf.open(stream=pdf, filetype="pdf") as out:
+        assert any(level == 2 and "Tmax" in title for level, title, _ in out.get_toc())
 
     # Any change to the source must hide the old result until recalculated.
     # A real input change, using an endpoint value that remains valid.
@@ -82,6 +92,7 @@ def test_quick_be_upload_runs_without_creating_a_project_and_invalidates_old_res
     _upload_csv(app, updated)
     assert any("Chạy lại" in message.value for message in app.warning)
     assert not any("PASS" in message.value for message in app.success)
+    assert not any(item.key in {"quick_download_docx", "quick_download_pdf"} for item in app.get("download_button"))
 
 
 def test_quick_be_rejects_reusing_the_same_source_column(tmp_path, monkeypatch):

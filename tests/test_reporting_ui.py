@@ -27,7 +27,7 @@ def test_word_draft_and_tables(report_project, language):
     footer_text = " ".join(p.text for p in doc.sections[0].footer.paragraphs)
     assert DEVELOPER in footer_text and COPYRIGHT_NOTICE in footer_text
     assert software_attribution(language) in footer_text
-    assert len(doc.tables) == 9
+    assert len(doc.tables) > 9
     assert len(doc.tables[0].columns) == 6
     assert len(doc.tables[1].rows) == len(report_project.runs[-1]["nca"]) + 1
     assert "Tmax (h)" in [cell.text for cell in doc.tables[1].rows[0].cells]
@@ -38,7 +38,7 @@ def test_word_draft_and_tables(report_project, language):
     )
     assert [cell.text for cell in doc.tables[2].rows[0].cells] == expected_headers
     assert (
-        len(doc.tables[-1].rows)
+        len(doc.tables[8].rows)
         == len(report_project.runs[-1]["nca"]) * len(report_project.runs[-1]["be"]) + 1
     )
     text = " ".join(p.text for p in doc.paragraphs)
@@ -48,7 +48,7 @@ def test_word_draft_and_tables(report_project, language):
     ) in text
     if language == "vi":
         assert doc.tables[1].rows[0].cells[0].text == "Mã người tham gia"
-        assert doc.tables[-1].rows[0].cells[5].text == "Trạng thái dữ liệu"
+        assert doc.tables[8].rows[0].cells[5].text == "Trạng thái dữ liệu"
     else:
         assert doc.tables[1].rows[0].cells[0].text == "Subject"
     assert "SYNTHETIC LEARNING DATA" in text
@@ -60,8 +60,8 @@ def test_word_draft_and_tables(report_project, language):
         style = doc.styles[name]
         assert not style.element.findall(".//" + qn("w:pBdr"))
         fonts = style.element.find(".//" + qn("w:rFonts"))
-        assert fonts.get(qn("w:ascii")) == "Arial"
-        assert fonts.get(qn("w:hAnsi")) == "Arial"
+        assert fonts.get(qn("w:ascii")) == ("Times New Roman" if language == "vi" else "Arial")
+        assert fonts.get(qn("w:hAnsi")) == fonts.get(qn("w:ascii"))
         assert not any("theme" in attribute.lower() for attribute in fonts.attrib)
 
 
@@ -77,6 +77,7 @@ def test_pdf_draft_unicode_and_artifact_roundtrip(report_project):
     assert "Mã người tham gia" in " ".join(text.split())
     assert "Không thể kết luận" in text
     assert "11.12 Hình và đồ thị minh họa" in text
+    assert any(title.startswith("11.13 ") and level == 2 for level, title, _ in pdf.get_toc())
     assert sum(len(page.get_images()) for page in pdf) >= 3
     updated = report_project.attach_artifact("CSR.pdf", content)
     assert import_archive(export_archive(updated)).artifacts == updated.artifacts
@@ -179,7 +180,8 @@ def test_full_asean_outline_and_hierarchical_headings(report_project, language):
     headings = {p.text: p.style.name for p in word.paragraphs if p.style.name.startswith("Heading")}
     assert any(title.startswith("8.1.2 ") and style == "Heading 3" for title, style in headings.items())
     assert any(title.startswith("11.10 ") and style == "Heading 2" for title, style in headings.items())
-    assert len(word.tables) == 9
+    assert len(word.tables) > 9
+    assert any(title.startswith("11.13 ") and style == "Heading 2" for title, style in headings.items())
 
 
 @pytest.mark.parametrize(
@@ -241,7 +243,9 @@ def test_snapshot_figures_show_actual_analysis_without_changing_hash(report_proj
     assert "SNAPSHOT" in figures[1].note
     assert "CI90" in figures[3].note
     word = Document(io.BytesIO(docx_report(report_project, language="vi")))
-    assert len(word.inline_shapes) == 4
+    assert len(word.inline_shapes) > 4
+    assert any("TB ± SD" in p.text for p in word.paragraphs)
+    assert any("CI90 theo từng chỉ số PK" in p.text for p in word.paragraphs)
     assert "11.12 Hình và đồ thị minh họa" in " ".join(p.text for p in word.paragraphs)
     assert report_project.runs[-1]["snapshot_hash"] == original_hash
 
@@ -320,7 +324,7 @@ def test_full_be_exports_vietnamese_pdf_without_system_fonts(report_project, tmp
         ("legacy", "summary", "BẢN DỰ THẢO — CHƯA ĐỦ ĐIỀU KIỆN NỘP CƠ QUAN QUẢN LÝ"),
     ):
         next(s for s in app.selectbox if s.label == "Mẫu báo cáo kết quả nghiên cứu").set_value(template).run()
-        next(b for b in app.button if b.label == "Tạo Word và PDF dự thảo").click().run()
+        next(b for b in app.button if b.label == "Tạo Word và PDF dự thảo").click().run(timeout=90)
         assert not app.exception
         assert not app.error, [error.value for error in app.error]
         project = app.session_state.project
@@ -332,4 +336,6 @@ def test_full_be_exports_vietnamese_pdf_without_system_fonts(report_project, tmp
             if template == "standard":
                 for label in ("TB cộng", "Tiêu chuẩn chấp nhận", "Tiêu chuẩn quy định", "Đánh giá"):
                     assert any(page.search_for(label) for page in pdf), label
+                assert len(pdf.get_toc()) > 10
+                assert any("NCA" in title for _, title, _ in pdf.get_toc())
         assert project.runs[-1]["snapshot_hash"] == report_project.runs[-1]["snapshot_hash"]

@@ -10,28 +10,30 @@ from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Pt, RGBColor
+from docx.shared import Cm, Pt
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.platypus import CondPageBreak, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
-from reportlab.platypus import Image as PDFImage
+from reportlab.platypus import CondPageBreak, LongTable, Paragraph, Spacer, TableStyle
 
+from be_app.analysis_report_content import analysis_exhibits, pdf_exhibits, word_exhibits
 from be_app.be_reporting import be_workbook
 from be_app.branding import software_attribution
 from be_app.domain import digest
 from be_app.imports import csv_bytes
 from be_app.nca_reporting import nca_workbook
 from be_app.persistence import Project, verify_project
-from be_app.report_figures import illustrative_figures, snapshot_figures
+from be_app.report_figures import illustrative_figures
 from be_app.report_fonts import register_pdf_font
+from be_app.report_layout import OutlinePDF, standard_template_pdf, style_word, word_figure
 from be_app.report_tables import report_tables
 from be_app.report_template import build_report_outline
-from be_app.report_vknt_template import blank_report_vknt, docx_report_vknt, pdf_report_vknt
+from be_app.report_vknt_template import STATUS_VI, blank_report_vknt, docx_report_vknt, pdf_report_vknt
 from be_app.state import report_manifest
 
 STATUS = "DRAFT / NOT REGULATORY-READY"
+STANDARD_TEMPLATES = ("standard", "vknt", "vknt_tt91", "cefixim", "cefixim_100", "standard_vn", "vn_moh")
 
 
 def _display_status(language: str) -> str:
@@ -346,31 +348,19 @@ def _append_docx_figures(doc, figures, language: str, *, template: bool) -> None
         )
     for index, figure in enumerate(figures, start=1):
         doc.add_heading(f"11.12.{index} {figure.title}", level=3)
-        picture = doc.add_paragraph()
-        picture.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        picture.add_run().add_picture(io.BytesIO(figure.png), width=Cm(16.6))
-        caption = doc.add_paragraph(f"{'Hình' if language == 'vi' else 'Figure'} {index}. {figure.note}")
-        caption.paragraph_format.keep_together = True
-        for span in caption.runs:
-            span.italic = True
-            span.font.size = Pt(8)
+        word_figure(doc, figure.png, f"{'Hình' if language == 'vi' else 'Figure'} {index}. {figure.note}")
 
 
 def blank_report_template(language: str = "vi", template: str = "legacy") -> bytes:
     """Editable report structure; contains no results, signatures or invented source evidence."""
-    if template in ("standard", "vknt", "vknt_tt91", "cefixim", "cefixim_100", "standard_vn", "vn_moh"):
+    if template in STANDARD_TEMPLATES:
         return blank_report_vknt(language=language)
     if language not in ("vi", "en"):
         raise ValueError("Ngôn ngữ báo cáo phải là vi hoặc en.")
     outline = build_report_outline({}, {}, {}, language)
     doc = Document()
     section = doc.sections[0]
-    section.page_width, section.page_height = Cm(21), Cm(29.7)
-    section.top_margin = section.bottom_margin = Cm(2)
-    section.left_margin = section.right_margin = Cm(1.8)
-    for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3"):
-        doc.styles[name].font.name = "Arial"
-        doc.styles[name].font.color.rgb = RGBColor(0, 0, 0)
+    style_word(doc, vietnamese=language == "vi")
     doc.styles["Normal"].font.size = Pt(10)
     template_footer = section.footer.paragraphs[0]
     template_footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -451,26 +441,16 @@ def blank_report_template(language: str = "vi", template: str = "legacy") -> byt
 def docx_report(
     project: Project, run_index: int = -1, language: str = "vi", template: str = "legacy"
 ) -> bytes:
-    if template in ("standard", "vknt", "vknt_tt91", "cefixim", "cefixim_100", "standard_vn", "vn_moh"):
+    if template in STANDARD_TEMPLATES:
         return docx_report_vknt(project, run_index=run_index, language=language)
     content = report_content(project, run_index, language)
     run = content["run"]
     display_status = _display_status(language)
     doc = Document()
     section = doc.sections[0]
-    section.page_width, section.page_height = Cm(21), Cm(29.7)
-    section.top_margin = section.bottom_margin = Cm(2)
-    section.left_margin = section.right_margin = Cm(1.8)
+    style_word(doc, vietnamese=language == "vi")
     for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3"):
         style = doc.styles[name]
-        style.font.name = "Arial"
-        style.font.color.rgb = RGBColor(0, 0, 0)
-        # Explicit fonts must not be overridden by the default template's theme.
-        fonts = style.element.get_or_add_rPr().find(qn("w:rFonts"))
-        for attribute in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
-            fonts.attrib.pop(qn("w:" + attribute), None)
-        for attribute in ("eastAsia", "cs"):
-            fonts.set(qn("w:" + attribute), "Arial")
         properties = style.element.find(qn("w:pPr"))
         if properties is not None:
             for border in properties.findall(qn("w:pBdr")):
@@ -503,7 +483,8 @@ def docx_report(
         tbl = doc.add_table(rows=1, cols=len(headers))
         tbl.style = "Table Grid"
         tbl.autofit = False
-        widths = widths or [17.4 / len(headers)] * len(headers)
+        widths = widths or [1] * len(headers)
+        widths = [16.2 * width / sum(widths) for width in widths]
         for column, width in zip(tbl.columns, widths, strict=True):
             column.width = Cm(width)
         for cell, text in zip(tbl.rows[0].cells, headers, strict=False):
@@ -568,7 +549,12 @@ def docx_report(
         "engine_version",
     ):
         doc.add_paragraph(f"{key}: {run[key]}")
-    _append_docx_figures(doc, snapshot_figures(run, language), language, template=False)
+    listings, figures = analysis_exhibits(run, language)
+    doc.add_heading("11.12 Hình và đồ thị minh họa" if language == "vi" else "11.12 Figures and visualizations", 2)
+    doc.add_paragraph("Nguồn: snapshot phân tích đã lưu." if language == "vi" else "Source: stored analysis snapshot.")
+    word_exhibits(doc, [], figures, level=3, vi=language == "vi")
+    doc.add_heading("11.13 Bảng chi tiết từ ứng dụng" if language == "vi" else "11.13 Detailed analysis listings", 2)
+    word_exhibits(doc, listings, [], level=3, vi=language == "vi")
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
@@ -581,7 +567,7 @@ def _register_pdf_font() -> str:
 def pdf_report(
     project: Project, run_index: int = -1, language: str = "vi", template: str = "legacy"
 ) -> bytes:
-    if template in ("standard", "vknt", "vknt_tt91", "cefixim", "cefixim_100", "standard_vn", "vn_moh"):
+    if template in STANDARD_TEMPLATES:
         return pdf_report_vknt(project, run_index=run_index, language=language)
     content = report_content(project, run_index, language)
     run = content["run"]
@@ -695,14 +681,11 @@ def pdf_report(
         "Plots from the analysis snapshot; schematic is illustrative. Assess all ABEL, RSABE and NTI criteria.",
         styles["Normal"],
     ))
-    for index, figure in enumerate(snapshot_figures(run, language), start=1):
-        elements.append(CondPageBreak(330))
-        elements.append(Paragraph(escape(f"11.12.{index} {figure.title}"), styles["Heading3"]))
-        elements.append(PDFImage(io.BytesIO(figure.png), width=16.5 * cm, height=16.5 * cm * 740 / 1400))
-        elements.append(Paragraph(
-            escape(f"{'Hình' if language == 'vi' else 'Figure'} {index}. {figure.note}"), small,
-        ))
-        elements.append(Spacer(1, 0.25 * cm))
+    listings, figures = analysis_exhibits(run, language)
+    pdf_exhibits(elements, [], figures, 17.4 * cm, font, styles, level=3, vi=language == "vi")
+    elements.append(Paragraph("11.13 Bảng chi tiết từ ứng dụng" if language == "vi"
+                              else "11.13 Detailed analysis listings", styles["Heading2"]))
+    pdf_exhibits(elements, listings, [], 17.4 * cm, font, styles, level=3, vi=language == "vi")
     output = io.BytesIO()
 
     def page(canvas, document):
@@ -711,7 +694,7 @@ def pdf_report(
         canvas.drawString(1.5 * cm, 1 * cm, software_attribution(language))
         canvas.drawRightString(19.5 * cm, 1 * cm, f"{content['study_id']} | {document.page}")
 
-    SimpleDocTemplate(
+    OutlinePDF(
         output,
         pagesize=(21 * cm, 29.7 * cm),
         leftMargin=1.5 * cm,
@@ -721,6 +704,13 @@ def pdf_report(
         title=content["title"],
     ).build(elements, onFirstPage=page, onLaterPages=page)
     return output.getvalue()
+
+
+def report_pair(project: Project, *, language: str, template: str) -> tuple[bytes, bytes]:
+    word = docx_report(project, language=language, template=template)
+    if template in STANDARD_TEMPLATES:
+        return word, standard_template_pdf(word, STATUS_VI, footer=software_attribution(language))
+    return word, pdf_report(project, language=language, template=template)
 
 
 def analysis_exports(project: Project, run_index: int = -1) -> dict[str, bytes]:

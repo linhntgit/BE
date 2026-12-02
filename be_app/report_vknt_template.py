@@ -1,7 +1,4 @@
-"""Mẫu báo cáo nghiên cứu tương đương sinh học chuẩn (Đầy đủ theo quy định Bộ Y tế & Hướng dẫn quốc tế).
-
-Tuân thủ đầy đủ quy định về nghiên cứu tương đương sinh học của Bộ Y tế (Thông tư 08/2022/TT-BYT,
-Thông tư 29/2018/TT-BYT) và các hướng dẫn quốc tế ASEAN, ICH M13A, ICH M10, EMA, US-FDA.
+"""Mẫu dự thảo báo cáo nghiên cứu tương đương sinh học.
 
 Provides full, high-fidelity Word (.docx) and PDF (.pdf) generation. Automatically binds
 available study data, PK parameters, ANOVA tables, 90% confidence intervals, and calculates
@@ -15,40 +12,27 @@ from __future__ import annotations
 import io
 import math
 from datetime import datetime
-from xml.sax.saxutils import escape
 
 import numpy as np
 import pandas as pd
 from docx import Document
-from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
-from reportlab.lib import colors
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import cm
-from reportlab.platypus import (
-    HRFlowable,
-    KeepTogether,
-    PageBreak,
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
-)
-from reportlab.platypus import Image as PDFImage
-from scipy.stats import gmean, nct, t, wilcoxon
+from scipy.stats import gmean, nct, t
 
-from be_app.branding import COPYRIGHT_NOTICE, DEVELOPER, software_attribution
+from be_app.analysis_report_content import analysis_exhibits, concentration_views, mean_figure, word_exhibits
+from be_app.branding import DEVELOPER, software_attribution
 from be_app.document_standards import (
     LEGACY_MISSING_VI,
     REQ_USER_INPUT_PREFIX_VI,
     req_user_input,
 )
 from be_app.persistence import Project
-from be_app.report_figures import snapshot_figures
+from be_app.publication_charts import publication_figure
+from be_app.report_layout import format_word_table, standard_template_pdf, style_word, word_figure
 
 STATUS_VI = "BÁO CÁO KẾT QUẢ NGHIÊN CỨU TƯƠNG ĐƯƠNG SINH HỌC"
 CONTROLLED_LABEL = "ĐƯỢC KIỂM SOÁT / Controlled Copy"
@@ -117,10 +101,10 @@ VKNT_REPORT_BIOANALYTICAL_SUMMARY = [
 
 # Summary of vital signs (Bảng 3)
 VKNT_REPORT_VITAL_SIGNS_DEFAULT = [
-    ("Huyết áp tâm thu (mmHg)", "105.2 ± 8.5", "106.1 ± 9.2", "4.5 ± 3.8"),
-    ("Huyết áp tâm trương (mmHg)", "65.4 ± 5.2", "66.0 ± 5.8", "2.8 ± 2.5"),
-    ("Mạch (lần/phút)", "71.0 ± 5.0", "70.2 ± 4.5", "3.2 ± 2.6"),
-    ("Nhiệt độ (°C)", "36.7 ± 0.2", "36.8 ± 0.2", "0.2 ± 0.1"),
+    "Huyết áp tâm thu (mmHg)",
+    "Huyết áp tâm trương (mmHg)",
+    "Mạch (lần/phút)",
+    "Nhiệt độ (°C)",
 ]
 
 # List of Appendices (Phụ lục 10.1 - 10.7)
@@ -270,15 +254,11 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
     ref_mfr = _field(getattr(study, "reference_manufacturer", None) or p_details.get("ref_manufacturer"), "Nhà sản xuất thuốc đối chứng", "Tên và địa chỉ nhà sản xuất thuốc đối chứng")
 
     # Sample size and subjects count
-    allocated_subjects = {
-        str(row["subject_id"])
-        for row in project.allocation
-        if row.get("subject_id") is not None
-    }
-    n_enrolled = len(allocated_subjects) or getattr(study, "sample_size", None) or 30
-    n_analyzed = n_enrolled
-    n_withdrawn = 0
-    withdraw_text = "Không có NTN nào rút khỏi nghiên cứu."
+    synthetic_allocation = {row["subject_id"] for row in project.allocation if row.get("subject_id")}
+    n_enrolled = (len(synthetic_allocation) if study.is_demo and synthetic_allocation
+                  else _field(p_details.get("n_enrolled"), "Số người thực tế đã tuyển"))
+    n_analyzed = "—"
+    withdraw_text = "[CẦN BỔ SUNG DỮ LIỆU] Cần đối chiếu số người rút và lý do từ hồ sơ nghiên cứu."
 
     # Process NCA data if available
     nca_rows = run.get("nca", [])
@@ -286,11 +266,13 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
     pk_ln_table = []
     pk_summary_s1 = []
     pk_replicate_note = ""
-    auc_ratio_t = 0.0
-    auc_ratio_r = 0.0
+    auc_ratio_t = auc_ratio_r = None
     tmax_wilcoxon_table = []
-    wilcoxon_p = 1.0
-    wilcoxon_stat = 0.0
+    tmax_result = run.get("tmax_comparison") or {}
+    saved_wilcoxon = (tmax_result.get("status") == "EVALUABLE"
+                       and "wilcoxon" in (tmax_result.get("method") or "").lower())
+    wilcoxon_p = tmax_result.get("p_value") if saved_wilcoxon else None
+    wilcoxon_stat = tmax_result.get("statistic") if saved_wilcoxon else None
 
     if nca_rows:
         df_nca = pd.DataFrame(nca_rows)
@@ -433,7 +415,7 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
             auc_ratio_r = (mean_auct_r / mean_aucinf_r) * 100.0
 
         # Wilcoxon test for Tmax (Table 13)
-        if "T" in piv_tmax.columns and "R" in piv_tmax.columns:
+        if saved_wilcoxon and {"T", "R"} <= set(piv_tmax.columns):
             common = piv_tmax.dropna().index
             if len(common) >= 3:
                 t_vals = piv_tmax.loc[common, "T"]
@@ -442,17 +424,6 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
 
                 non_zero = diffs[diffs != 0]
                 ranks = non_zero.abs().rank(method="average")
-
-                pos_ranks = ranks[non_zero > 0].sum()
-                neg_ranks = ranks[non_zero < 0].sum()
-
-                try:
-                    w_res = wilcoxon(t_vals, r_vals, alternative="two-sided", zero_method="wilcox")
-                    wilcoxon_p = float(w_res.pvalue)
-                    wilcoxon_stat = float(w_res.statistic)
-                except Exception:
-                    wilcoxon_p = 1.0
-                    wilcoxon_stat = float(min(pos_ranks, neg_ranks))
 
                 for idx, sid in enumerate(common, 1):
                     val_t = t_vals.loc[sid]
@@ -489,21 +460,19 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
         ep = b.get("endpoint", "")
         ep_label = "AUC0-t" if ep == "auc_last" else ("Cmax" if ep == "cmax" else ("AUC0-inf" if "inf" in ep else ep))
         gmr = b.get("gmr")
-        gmr_pct = (gmr * 100.0) if gmr is not None else 100.0
         ci_l = b.get("ci_lower")
         ci_u = b.get("ci_upper")
-        ci_l_pct = (ci_l * 100.0) if ci_l is not None else 0.0
-        ci_u_pct = (ci_u * 100.0) if ci_u is not None else 0.0
-
-        decision = b.get("decision", "PASS")
-        is_pass = decision == "PASS"
+        decision = {"PASS": "Đạt", "FAIL": "Không đạt"}.get(b.get("decision"), "Không thể kết luận")
+        criterion = next((x for x in b.get("criteria", []) if "CI 90% within acceptance" in x["criterion"]), None)
+        lower, upper = b.get("lower_limit"), b.get("upper_limit")
 
         be_summary_table.append({
             "param": ep_label,
-            "gmr": f"{gmr_pct:.2f}%",
-            "ci": f"{ci_l_pct:.2f}% – {ci_u_pct:.2f}%",
-            "criteria": "80.00% – 125.00%",
-            "decision": "Tương đương sinh học" if is_pass else "Không tương đương sinh học",
+            "gmr": f"{gmr:.2%}" if gmr is not None else "—",
+            "ci": f"{ci_l:.2%} – {ci_u:.2%}" if ci_l is not None and ci_u is not None else "—",
+            "criteria": f"{lower:.2%} – {upper:.2%}" if criterion and lower is not None and upper is not None
+                        else "Xem bảng tiêu chí BE",
+            "decision": decision,
         })
 
         # Calculate Power_TOST (CRITICAL: DO NOT USE Power_80_20)
@@ -513,17 +482,17 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
 
         if pow_val is None:
             diff = diag.get("difference", {})
-            se = diff.get("se", 0.0)
-            est = diff.get("estimate", 0.0)
-            df = diff.get("df", 22)
-            pow_val = _calculate_power_tost(se, est, df)
-
-        pow_pct = (pow_val * 100.0) if pow_val is not None else 0.0
+            se, est, df = (diff.get(key) for key in ("se", "estimate", "df"))
+            if se and est is not None and df:
+                pow_val = _calculate_power_tost(se, est, df)
+        status = "Chưa ước tính"
+        if pow_val is not None:
+            status = "Đạt lực kiểm định (≥ 80%)" if pow_val >= .80 else "Dưới ngưỡng 80% (tham khảo)"
         be_power_table.append({
             "param": ep_label,
-            "power_tost": f"{pow_pct:.2f}%",
+            "power_tost": f"{pow_val:.2%}" if pow_val is not None else "—",
             "criteria": "≥ 80.00%",
-            "status": "Đạt lực kiểm định (≥ 80%)" if pow_pct >= 80.0 else "Dưới ngưỡng 80% (Tham khảo)",
+            "status": status,
         })
 
         # ANOVA Table 10
@@ -592,7 +561,6 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
         ref_mfr=ref_mfr,
         n_enrolled=n_enrolled,
         n_analyzed=n_analyzed,
-        n_withdrawn=n_withdrawn,
         withdraw_text=withdraw_text,
         pk_subject_table=pk_subject_table,
         pk_ln_table=pk_ln_table,
@@ -611,11 +579,7 @@ def build_vknt_report_data(project: Project, run_index: int = -1) -> dict:
         lab_accreditation=lab_accreditation,
         location=location,
         p_details=p_details,
-        is_overall_be_pass=(
-            all(r.get("decision") == "Tương đương sinh học" for r in be_summary_table)
-            if be_summary_table
-            else (run.get("study_decision") == "PASS" if has_run and run.get("study_decision") else True)
-        ),
+        study_decision=run.get("study_decision", "NOT EVALUABLE"),
     )
 
 
@@ -674,12 +638,15 @@ def _add_p(
     space_after: Pt = Pt(3),
     space_before: Pt = Pt(0),
     color: RGBColor | None = None,
+    style: str | None = None,
 ) -> None:
-    p = doc.add_paragraph()
+    p = doc.add_paragraph(style=style)
     p.alignment = align
     p.paragraph_format.space_before = space_before
     p.paragraph_format.space_after = space_after
     p.paragraph_format.line_spacing = 1.15
+    if style == "Caption":
+        p.paragraph_format.keep_with_next = True
 
     if REQ_USER_INPUT_PREFIX_VI in text or LEGACY_MISSING_VI in text:
         parts = text.split("[")
@@ -765,13 +732,8 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     p_details = c.get("p_details", {})
     doc = Document()
 
-    # Set page margins: 2.0 cm everywhere
+    style_word(doc)
     for sec in doc.sections:
-        sec.top_margin = Cm(2.0)
-        sec.bottom_margin = Cm(2.0)
-        sec.left_margin = Cm(2.2)
-        sec.right_margin = Cm(2.0)
-
         # Header
         hdr = sec.header.paragraphs[0]
         hdr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -792,11 +754,11 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     _add_p(doc, c["cro"].upper(), bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(13), space_after=Pt(4))
     _add_p(doc, c["lab_accreditation"], bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(11), space_after=Pt(36))
 
-    _add_p(doc, "BÁO CÁO KẾT QUẢ NGHIÊN CỨU", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(18), space_after=Pt(28), color=RGBColor(26, 54, 93))
+    _add_p(doc, STATUS_VI, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(16), space_after=Pt(28), style="Title")
     if c["is_demo"]:
         _add_p(doc, "DỮ LIỆU GIẢ LẬP HỌC THỬ — CHỈ DÙNG ĐÀO TẠO, KHÔNG CÓ KẾT LUẬN NGHIÊN CỨU THỰC", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(10))
 
-    _add_p(doc, f"Đề tài:", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(12), space_after=Pt(6))
+    _add_p(doc, "Đề tài:", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(12), space_after=Pt(6))
     _add_p(doc, c["study_title"].upper(), bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(13), space_after=Pt(40), color=RGBColor(16, 42, 77))
 
     _add_p(doc, f"Mã số đề tài: {c['study_id']}", bold=True, font_size=Pt(11), space_after=Pt(6))
@@ -859,13 +821,11 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     _add_p(doc, "TRANG CHỮ KÝ", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(14), space_after=Pt(12), color=RGBColor(26, 54, 93))
     _add_p(
         doc,
-        "Nghiên cứu này được thực hiện theo đề cương đã được phê duyệt, tuân thủ nghiêm ngặt các nguyên tắc "
-        "Thực hành tốt thử thuốc trên lâm sàng (GCP), Thực hành tốt phòng kiểm nghiệm thuốc (GLP), tiêu chuẩn ISO/IEC 17025, "
-        "hướng dẫn đánh giá tương đương sinh học hiện hành của Bộ Y tế Việt Nam và quốc tế (ASEAN, ICH M13A) "
-        "và các quy định trong hệ thống Quy trình thao tác chuẩn (SOP) của đơn vị nghiên cứu.",
+        "[CHƯA ĐƯỢC XÁC MINH] Chưa có đủ thông tin để xác minh việc thực hiện theo đề cương, "
+        "SOP và các yêu cầu GCP, GLP hoặc tiêu chuẩn được áp dụng.",
         space_after=Pt(10),
     )
-    _add_p(doc, "Chúng tôi, những người ký tên dưới đây, đã đọc bản báo cáo này và xác nhận số liệu trong báo cáo là trung thực, chính xác và khách quan:", space_after=Pt(14))
+    _add_p(doc, "Người có thẩm quyền xác nhận báo cáo sau khi đối chiếu dữ liệu và hồ sơ nguồn.", space_after=Pt(14))
 
     tbl_sign = doc.add_table(rows=7, cols=3)
     tbl_sign.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -904,7 +864,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     doc.add_page_break()
 
     # 5. TÓM TẮT KẾT QUẢ NGHIÊN CỨU (SYNOPSIS)
-    _add_p(doc, "TÓM TẮT KẾT QUẢ NGHIÊN CỨU", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(14), space_after=Pt(10), color=RGBColor(26, 54, 93))
+    _add_p(doc, "TÓM TẮT KẾT QUẢ NGHIÊN CỨU", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(14), space_after=Pt(10), color=RGBColor(26, 54, 93), style="Heading 1")
 
     # Bảng tóm tắt thông tin thuốc
     tbl_syn = doc.add_table(rows=3, cols=2)
@@ -935,10 +895,11 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     _add_p(doc, f"Thiết kế {c['design_description']}, đơn liều. Cỡ mẫu khai báo là {c['n_enrolled']} người.", space_after=Pt(6))
 
     _add_p(doc, "Kết quả:", bold=True, font_size=Pt(10), space_before=Pt(4), space_after=Pt(2))
-    _add_p(doc, f"Phân tích dược động học dựa trên dữ liệu của {c['n_analyzed']} người tình nguyện hoàn tất nghiên cứu. Các giá trị thông số PK trung bình và khoảng tin cậy 90% được trình bày tại Bảng S1, S2, S3 dưới đây:", space_after=Pt(6))
+    _add_p(doc, f"Số mã đối tượng có bản ghi NCA trong snapshot là {c['n_analyzed']}. "
+                "Các bảng S1–S3 trình bày thông số dược động học và khoảng tin cậy khi có số liệu.", space_after=Pt(6))
 
     # Bảng S1
-    _add_p(doc, "Bảng S1. Các thông số dược động học trung bình của thuốc thử và thuốc đối chứng", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng S1. Các thông số dược động học trung bình của thuốc thử và thuốc đối chứng", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     if c["pk_summary_s1"]:
         tbl_s1 = doc.add_table(rows=len(c["pk_summary_s1"]) + 1, cols=7)
         tbl_s1.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -962,10 +923,12 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
 
     # Bảng S2
     _add_p(doc, "", space_after=Pt(4))
-    _add_p(doc, f"Bảng S2. Tỉ số AUC0-t / AUC0-inf: Thuốc thử = {c['auc_ratio_t']:.2f} %; Thuốc đối chứng = {c['auc_ratio_r']:.2f} % (yêu cầu ≥ 80.00% chứng minh thời gian lấy máu đủ dài).", italic=True, font_size=Pt(9))
+    ratio_t, ratio_r = (f"{c[key]:.2f}%" if c[key] is not None else "—" for key in ("auc_ratio_t", "auc_ratio_r"))
+    auc_note = f"Tỷ số trung bình AUC0-t / trung bình AUC0-inf. Thuốc thử {ratio_t}, thuốc đối chứng {ratio_r}."
+    _add_p(doc, f"Bảng S2. {auc_note}", italic=True, font_size=Pt(9))
 
     # Bảng S3
-    _add_p(doc, "Bảng S3. Kết quả xác định khoảng tin cậy 90%", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "Bảng S3. Kết quả xác định khoảng tin cậy 90%", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2), style="Caption")
     if c["be_summary_table"]:
         tbl_s3 = doc.add_table(rows=len(c["be_summary_table"]) + 1, cols=4)
         tbl_s3.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -990,23 +953,15 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
             f"Hai chế phẩm {c['dosage_form']} {c['test_product']} do {c['sponsor']} sản xuất và {c['ref_product']} "
             f"do {c['ref_mfr']} sản xuất: [YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Kết luận sẽ được trích xuất tự động theo kết quả phân tích số liệu thực tế]."
         )
-    elif c["is_overall_be_pass"]:
-        summary_concl = (
-            f"Hai chế phẩm {c['dosage_form']} {c['test_product']} do {c['sponsor']} sản xuất và {c['ref_product']} "
-            f"do {c['ref_mfr']} sản xuất TƯƠNG ĐƯƠNG SINH HỌC IN VIVO theo quy định hiện hành của Bộ Y tế Việt Nam và hướng dẫn của ASEAN."
-        )
     else:
-        summary_concl = (
-            f"Hai chế phẩm {c['dosage_form']} {c['test_product']} do {c['sponsor']} sản xuất và {c['ref_product']} "
-            f"do {c['ref_mfr']} sản xuất KHÔNG TƯƠNG ĐƯƠNG SINH HỌC IN VIVO theo quy định hiện hành của Bộ Y tế Việt Nam và hướng dẫn của ASEAN do không đáp ứng khoảng chấp nhận tương đương sinh học."
-        )
+        summary_concl = f"Quyết định cấp nghiên cứu trong snapshot phân tích: {c['study_decision']}."
     _add_p(doc, summary_concl, space_after=Pt(8))
     doc.add_page_break()
 
     # 6. MỤC LỤC & BẢNG CHỮ VIẾT TẮT
     _add_p(doc, "MỤC LỤC VÀ DANH MỤC VIẾT TẮT", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(14), space_after=Pt(10), color=RGBColor(26, 54, 93))
 
-    _add_p(doc, "DANH MỤC CÁC BẢNG", bold=True, font_size=Pt(11), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "DANH MỤC CÁC BẢNG", bold=True, font_size=Pt(11), space_before=Pt(6), space_after=Pt(2), style="Heading 1")
     table_list = [
         "Bảng 1. Kế hoạch thực hiện",
         "Bảng 2. Kết quả tóm tắt thẩm định phương pháp phân tích",
@@ -1025,10 +980,10 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     for t_item in table_list:
         _add_p(doc, f"• {t_item}", font_size=Pt(9.5), space_after=Pt(1))
 
-    _add_p(doc, "DANH MỤC CÁC HÌNH", bold=True, font_size=Pt(11), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "DANH MỤC CÁC HÌNH", bold=True, font_size=Pt(11), space_before=Pt(6), space_after=Pt(2), style="Heading 1")
     _add_p(doc, "• Hình 1. Đồ thị biểu diễn nồng độ thuốc trung bình theo thời gian của thuốc thử và thuốc đối chứng", font_size=Pt(9.5), space_after=Pt(4))
 
-    _add_p(doc, "BẢNG CHỮ VIẾT TẮT", bold=True, font_size=Pt(11), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "BẢNG CHỮ VIẾT TẮT", bold=True, font_size=Pt(11), space_before=Pt(6), space_after=Pt(2), style="Heading 1")
     tbl_abbr = doc.add_table(rows=len(VKNT_REPORT_ABBREVIATIONS) + 1, cols=3)
     tbl_abbr.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borders(tbl_abbr)
@@ -1047,8 +1002,8 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
 
     # 7. NỘI DUNG CHÍNH (SECTIONS 1 TO 9)
     # Section 1
-    _add_p(doc, "1. ĐẠO ĐỨC TRONG NGHIÊN CỨU Y SINH HỌC", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
-    _add_p(doc, "1.1. Hội đồng Đạo đức trong nghiên cứu y sinh học", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "1. Đạo đức trong nghiên cứu y sinh học", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
+    _add_p(doc, "1.1. Hội đồng Đạo đức trong nghiên cứu y sinh học", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         f"Hội đồng Đạo đức trong nghiên cứu y sinh học cấp cơ sở hoạt động theo các quy định của Bộ Y tế "
@@ -1058,14 +1013,14 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         f"Thông tin chi tiết về danh sách Hội đồng và biên bản họp được trình bày tại Phụ lục 10.1.3 và 10.1.4.",
         space_after=Pt(4),
     )
-    _add_p(doc, "1.2. Tuân thủ đạo đức trong nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "1.2. Tuân thủ đạo đức trong nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         "Nghiên cứu này được tiến hành dựa trên tinh thần của Tuyên ngôn Helsinki, tuân thủ nghiêm ngặt Hướng dẫn "
         "Thực hành lâm sàng tốt (GCP) của Bộ Y tế và ICH E6(R2), đảm bảo quyền lợi, sự an toàn và bí mật thông tin của người tình nguyện.",
         space_after=Pt(4),
     )
-    _add_p(doc, "1.3. Thông tin cho người tình nguyện và Giấy chấp thuận tham gia nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "1.3. Thông tin cho người tình nguyện và Giấy chấp thuận tham gia nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         "Tất cả các đối tượng tham gia nghiên cứu đều được giải thích cặn kẽ về mục đích, quy trình, các nguy cơ và quyền lợi, "
@@ -1074,7 +1029,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     )
 
     # Section 2
-    _add_p(doc, "2. QUẢN LÝ NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
+    _add_p(doc, "2. Quản lý nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
     _add_p(
         doc,
         f"Nghiên cứu được tổ chức và điều hành bởi {c['cro']}, phối hợp với cơ sở lâm sàng đạt chuẩn GCP. "
@@ -1085,20 +1040,20 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     )
 
     # Section 3
-    _add_p(doc, "3. TỔNG QUAN VỀ HOẠT CHẤT NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
-    _add_p(doc, "3.1. Dược lý và cơ chế tác dụng", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "3. Tổng quan về hoạt chất nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
+    _add_p(doc, "3.1. Dược lý và cơ chế tác dụng", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         _field(p_details.get("pharmacology"), "Dược lý và cơ chế tác dụng", f"Cơ chế tác dụng dược lý của {c['substance']}"),
         space_after=Pt(4),
     )
-    _add_p(doc, "3.2. Dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "3.2. Dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         _field(p_details.get("pharmacokinetics"), "Dược động học y văn", f"Thông số hấp thu, phân bố, chuyển hóa, thải trừ (Cmax, Tmax, t1/2) của {c['substance']}"),
         space_after=Pt(4),
     )
-    _add_p(doc, "3.3. Liều lượng, cách dùng và tác dụng ngoại ý (ADR)", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "3.3. Liều lượng, cách dùng và tác dụng ngoại ý (ADR)", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         _field(p_details.get("dosage_and_adrs"), "Liều dùng và ADR", f"Liều dùng khuyến cáo, cách dùng và các phản ứng bất lợi thường gặp của {c['substance']}"),
@@ -1106,7 +1061,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     )
 
     # Section 4
-    _add_p(doc, "4. MỤC TIÊU NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
+    _add_p(doc, "4. Mục tiêu nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
     _add_p(
         doc,
         f"Mục tiêu chính: Đánh giá tương đương sinh học in vivo giữa {c['dosage_form']} {c['test_product']} ({c['substance']} {c['dose']}) "
@@ -1116,8 +1071,8 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     )
 
     # Section 5
-    _add_p(doc, "5. KẾ HOẠCH THỰC HIỆN VÀ PHƯƠNG PHÁP NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
-    _add_p(doc, "5.1. Thiết kế nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "5. Kế hoạch thực hiện và phương pháp nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
+    _add_p(doc, "5.1. Thiết kế nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         f"Nghiên cứu được thiết kế {c['design_description']}, đơn liều, nhịn đói, mở, có đối chứng. "
@@ -1126,7 +1081,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     )
 
     # Bảng 1
-    _add_p(doc, "Bảng 1. Kế hoạch thực hiện nghiên cứu", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 1. Kế hoạch thực hiện nghiên cứu", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     tbl_b1 = doc.add_table(rows=len(VKNT_REPORT_SCHEDULE) + 1, cols=6)
     tbl_b1.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borders(tbl_b1)
@@ -1144,17 +1099,17 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         _add_cell_text(row.cells[4], p2, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
         _add_cell_text(row.cells[5], ed, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
 
-    _add_p(doc, "5.2. Tuyển chọn và tiêu chuẩn người tình nguyện", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "5.2. Tuyển chọn và tiêu chuẩn người tình nguyện", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
-        f"Tuyển chọn người tình nguyện khỏe mạnh trong độ tuổi 18 – 50, BMI từ 18 – 27 kg/m², không có tiền sử bệnh tim mạch, gan, thận, tiêu hóa; "
-        f"xét nghiệm âm tính với HIV, HBsAg, HCV; kết quả cận lâm sàng bình thường; phụ nữ không mang thai (test thai nhanh âm tính).",
+        "Tuyển chọn người tình nguyện khỏe mạnh trong độ tuổi 18 – 50, BMI từ 18 – 27 kg/m², không có tiền sử bệnh tim mạch, gan, thận, tiêu hóa; "
+        "xét nghiệm âm tính với HIV, HBsAg, HCV; kết quả cận lâm sàng bình thường; phụ nữ không mang thai (test thai nhanh âm tính).",
         space_after=Pt(4),
     )
-    _add_p(doc, "5.3. Rút khỏi nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "5.3. Rút khỏi nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(doc, c["withdraw_text"], space_after=Pt(4))
 
-    _add_p(doc, "5.4. Uống thuốc nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "5.4. Uống thuốc nghiên cứu", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         f"Người tình nguyện uống 1 liều đơn thuốc thử ({c['test_product']}) hoặc thuốc đối chứng ({c['ref_product']}) kèm 240 mL nước đun sôi để nguội "
@@ -1162,17 +1117,16 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         space_after=Pt(4),
     )
 
-    _add_p(doc, "5.5. Lấy mẫu máu và phương pháp phân tích mẫu sinh học", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "5.5. Lấy mẫu máu và phương pháp phân tích mẫu sinh học", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
-        f"Các mẫu máu được lấy qua catheter tĩnh mạch vào ống chứa chất chống đông phù hợp tại các thời điểm quy định trong đề cương. "
-        f"Mẫu được ly tâm tách huyết tương và bảo quản ở ≤ -20°C (hoặc -70°C) cho đến khi phân tích. "
-        f"Phương pháp định lượng hoạt chất trong huyết tương đã được thẩm định đầy đủ theo hướng dẫn của Bộ Y tế, EMA và FDA.",
+        "[CẦN BỔ SUNG DỮ LIỆU] Cần đối chiếu quy trình lấy mẫu, điều kiện bảo quản và báo cáo "
+        "thẩm định phương pháp định lượng dùng cho nghiên cứu.",
         space_after=Pt(4),
     )
 
     # Bảng 2
-    _add_p(doc, "Bảng 2. Kết quả tóm tắt thẩm định phương pháp phân tích", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 2. Kết quả tóm tắt thẩm định phương pháp phân tích", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     tbl_b2 = doc.add_table(rows=len(VKNT_REPORT_BIOANALYTICAL_SUMMARY) + 1, cols=2)
     tbl_b2.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borders(tbl_b2)
@@ -1181,54 +1135,53 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     _set_cell_shading(tbl_b2.rows[0].cells[0], "EAECEE")
     _set_cell_shading(tbl_b2.rows[0].cells[1], "EAECEE")
     _add_cell_text(tbl_b2.rows[0].cells[0], "Thông số thẩm định", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5))
-    _add_cell_text(tbl_b2.rows[0].cells[1], "Kết quả thẩm định", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5))
-    for i, (param, res) in enumerate(VKNT_REPORT_BIOANALYTICAL_SUMMARY, 1):
+    _add_cell_text(tbl_b2.rows[0].cells[1], "Kết quả từ hồ sơ thẩm định", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5))
+    for i, (param, _) in enumerate(VKNT_REPORT_BIOANALYTICAL_SUMMARY, 1):
         row = tbl_b2.rows[i]
         _add_cell_text(row.cells[0], param, bold=True, font_size=Pt(8))
-        _add_cell_text(row.cells[1], res, font_size=Pt(8))
+        _add_cell_text(row.cells[1], "—", font_size=Pt(8))
 
-    _add_p(doc, "5.6. Ghi chép và nhập số liệu", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "5.6. Ghi chép và nhập số liệu", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2), style="Heading 2")
     _add_p(doc, "Toàn bộ dữ liệu nghiên cứu được ghi chép kịp thời vào Hồ sơ nghiên cứu (CRF), kiểm tra chéo độc lập và nhập liệu với quy trình audit trail đầy đủ.", space_after=Pt(4))
 
-    _add_p(doc, "5.7. Phân tích dược động học và phương pháp thống kê", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "5.7. Phân tích dược động học và phương pháp thống kê", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
-        f"• Phân tích dược động học phi ngăn (NCA): Xác định Cmax, Tmax, AUC0-t, AUC0-inf, t1/2, Kel bằng phần mềm chuẩn thức.\n"
-        f"• Phân tích phương sai ANOVA: Áp dụng trên số liệu Cmax, AUC0-t, AUC0-inf đã chuyển dạng logarit tự nhiên (ln), "
-        f"xem xét các nguồn biến thiên: Trình tự, Cá thể trong trình tự, Giai đoạn, Thuốc.\n"
-        f"• Đánh giá khoảng tin cậy 90%: Hai chế phẩm được kết luận tương đương sinh học khi khoảng tin cậy 90% của tỷ số trung bình nhân "
-        f"(GMR = Thử/Chứng) của Cmax, AUC0-t, AUC0-inf nằm hoàn toàn trong khoảng 80.00% – 125.00%.\n"
-        f"• Kiểm định phi tham số cho Tmax: Sử dụng kiểm định Wilcoxon signed-rank hai phía ở mức ý nghĩa alpha = 0.05.\n"
-        f"• Lực kiểm định thống kê (Power_TOST): Tính toán bằng phương pháp Two One-Sided Tests (Power_TOST) dựa trên phân phối t không trung tâm "
-        f"(non-central t distribution) theo đúng chuẩn mực khoa học hiện hành (Schuirmann 1987, Diletti et al. 1991). "
-        f"Báo cáo không sử dụng chỉ số Power_80_20.",
+        "• Phân tích dược động học phi ngăn (NCA): Xác định Cmax, Tmax, AUC0-t, AUC0-inf, t1/2, Kel bằng phần mềm chuẩn thức.\n"
+        "• Phân tích phương sai ANOVA: Áp dụng trên số liệu Cmax, AUC0-t, AUC0-inf đã chuyển dạng logarit tự nhiên (ln), "
+        "xem xét các nguồn biến thiên: Trình tự, Cá thể trong trình tự, Giai đoạn, Thuốc.\n"
+        "• Đánh giá khoảng tin cậy 90%: Hai chế phẩm được kết luận tương đương sinh học khi khoảng tin cậy 90% của tỷ số trung bình nhân "
+        "(GMR = Thử/Chứng) của Cmax, AUC0-t, AUC0-inf nằm hoàn toàn trong khoảng 80.00% – 125.00%.\n"
+        "• Kiểm định phi tham số cho Tmax: Sử dụng kiểm định Wilcoxon signed-rank hai phía ở mức ý nghĩa alpha = 0.05.\n"
+        "• Lực kiểm định thống kê (Power_TOST): Tính toán bằng phương pháp Two One-Sided Tests (Power_TOST) dựa trên phân phối t không trung tâm "
+        "(non-central t distribution) theo đúng chuẩn mực khoa học hiện hành (Schuirmann 1987, Diletti et al. 1991). "
+        "Báo cáo không sử dụng chỉ số Power_80_20.",
         space_after=Pt(6),
     )
 
     # Section 6
-    _add_p(doc, "6. NGƯỜI TÌNH NGUYỆN", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
+    _add_p(doc, "6. Người tình nguyện", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
     _add_p(
         doc,
-        f"Tổng cộng {c['n_enrolled']} người tình nguyện được tuyển chọn tham gia nghiên cứu. "
-        f"Dữ liệu đánh giá tương đương sinh học dựa trên {c['n_analyzed']} đối tượng hoàn tất nghiên cứu. "
+        f"Số người đã tuyển theo khai báo: {c['n_enrolled']}. "
+        f"Số mã đối tượng có bản ghi NCA: {c['n_analyzed']}. "
         f"Độ tuổi trung bình: {_field(p_details.get('mean_age'), 'Độ tuổi trung bình', 'Ví dụ: 23.5 ± 3.2')}; "
         f"BMI trung bình: {_field(p_details.get('mean_bmi'), 'BMI trung bình', 'Ví dụ: 21.2 ± 1.8 kg/m²')}. "
-        f"Không có trường hợp nào vi phạm quy định nghiên cứu.",
+        "[CẦN BỔ SUNG DỮ LIỆU] Cần đối chiếu danh sách sai lệch đề cương.",
         space_after=Pt(6),
     )
 
     # Section 7
-    _add_p(doc, "7. ĐÁNH GIÁ MỨC ĐỘ AN TOÀN", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
+    _add_p(doc, "7. Đánh giá mức độ an toàn", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
     _add_p(
         doc,
-        "Không có phản ứng bất lợi (ADR) hoặc biến cố bất lợi nghiêm trọng (SAE) nào xảy ra trong suốt quá trình nghiên cứu. "
-        "Các xét nghiệm cận lâm sàng và kiểm tra sức khỏe tại thời điểm kết thúc nghiên cứu đều nằm trong giới hạn bình thường. "
-        "Kết quả theo dõi dấu hiệu sinh tồn được tóm tắt tại Bảng 3:",
+        "[CẦN BỔ SUNG DỮ LIỆU] Cần bổ sung bảng ADR/SAE, kết quả xét nghiệm và dấu hiệu sinh tồn "
+        "từ hồ sơ an toàn của nghiên cứu.",
         space_after=Pt(4),
     )
 
     # Bảng 3
-    _add_p(doc, "Bảng 3. Tóm tắt kết quả kiểm tra dấu hiệu sinh tồn (TB ± SD)", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 3. Tóm tắt kết quả kiểm tra dấu hiệu sinh tồn (TB ± SD)", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     tbl_b3 = doc.add_table(rows=len(VKNT_REPORT_VITAL_SIGNS_DEFAULT) + 1, cols=4)
     tbl_b3.alignment = WD_TABLE_ALIGNMENT.CENTER
     _set_table_borders(tbl_b3)
@@ -1237,18 +1190,15 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         cell = tbl_b3.rows[0].cells[j]
         _set_cell_shading(cell, "EAECEE")
         _add_cell_text(cell, h, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5))
-    for i, (param, pre, post, delta) in enumerate(VKNT_REPORT_VITAL_SIGNS_DEFAULT, 1):
+    for i, param in enumerate(VKNT_REPORT_VITAL_SIGNS_DEFAULT, 1):
         row = tbl_b3.rows[i]
         _add_cell_text(row.cells[0], param, bold=True, font_size=Pt(8))
-        _add_cell_text(row.cells[1], pre, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
-        _add_cell_text(row.cells[2], post, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
-        _add_cell_text(row.cells[3], delta, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
-
-    _add_p(doc, "Kết luận an toàn: Cả hai chế phẩm thuốc thử và thuốc đối chứng đều dung nạp tốt trên người tình nguyện khỏe mạnh.", italic=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(6))
+        for cell in row.cells[1:]:
+            _add_cell_text(cell, "—", align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
 
     # Section 8
-    _add_p(doc, "8. ĐÁNH GIÁ CÁC THÔNG SỐ DƯỢC ĐỘNG HỌC VÀ TƯƠNG ĐƯƠNG SINH HỌC", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
-    _add_p(doc, "8.1. Kết quả định lượng thuốc trong huyết tương", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "8. Đánh giá các thông số dược động học và tương đương sinh học", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
+    _add_p(doc, "8.1. Kết quả định lượng thuốc trong huyết tương", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     _add_p(
         doc,
         f"Nồng độ {c['substance']} trong huyết tương người tình nguyện sau khi uống thuốc thử nghiệm và thuốc đối chứng "
@@ -1256,32 +1206,25 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         space_after=Pt(4),
     )
 
-    _add_p(doc, "8.2. Đồ thị biểu diễn nồng độ thuốc trung bình theo thời gian", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2))
-    _add_p(
-        doc,
-        f"Đồ thị biểu diễn nồng độ trung bình của {c['substance']} theo thời gian trên thang tuyến tính (linear) và thang bán logarit (semi-logarithmic) "
-        f"cho thấy đường cong nồng độ của thuốc thử và thuốc đối chứng gần như trùng khít nhau trong suốt toàn bộ khoảng thời gian theo dõi.",
-        space_after=Pt(4),
-    )
-
-    # Insert snapshot figures if available
+    _add_p(doc, "8.2. Đồ thị biểu diễn nồng độ thuốc trung bình theo thời gian", bold=True, font_size=Pt(10.5), space_before=Pt(4), space_after=Pt(2), style="Heading 2")
     if c["has_run"]:
-        figs = snapshot_figures(c["run"], language="vi")
-        for fig in figs[:2]:
-            try:
-                doc.add_picture(io.BytesIO(fig.png), width=Cm(14.5))
-                _add_p(doc, f"Hình. {fig.title} — {fig.note}", italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5), space_after=Pt(6))
-            except Exception:
-                pass
+        _, mean = concentration_views(c["run"].get("validated_data", []))
+        if not mean.empty:
+            figure = publication_figure(mean_figure(mean))
+            word_figure(doc, figure.png, "Hình 1. Trung bình số học ± SD theo thời gian danh định.")
+        else:
+            _add_p(doc, "[CẦN BỔ SUNG DỮ LIỆU] Cần dữ liệu nồng độ theo thời gian để lập đồ thị.")
+    else:
+        _add_p(doc, "[CẦN BỔ SUNG DỮ LIỆU] Cần dữ liệu nồng độ theo thời gian để lập đồ thị.")
 
-    _add_p(doc, "8.3. Thống kê thông số dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "8.3. Thống kê thông số dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2), style="Heading 2")
 
     # Bảng 6
-    _add_p(doc, "Bảng 6. Các thông số dược động học của từng cá thể", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 6. Các thông số dược động học của từng cá thể", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     if c["pk_replicate_note"]:
         _add_p(doc, c["pk_replicate_note"], italic=True, font_size=Pt(8.5))
     if c["pk_subject_table"]:
-        tbl_b6 = doc.add_table(rows=min(len(c["pk_subject_table"]) + 1, 31), cols=12)
+        tbl_b6 = doc.add_table(rows=len(c["pk_subject_table"]) + 1, cols=12)
         tbl_b6.alignment = WD_TABLE_ALIGNMENT.CENTER
         _set_table_borders(tbl_b6)
         b6_hdrs = ["STT", "NTN", "Cmax (T)", "Cmax (R)", "Tmax (T)", "Tmax (R)", "AUC0-t (T)", "AUC0-t (R)", "AUC0-inf (T)", "AUC0-inf (R)", "t1/2 (T)", "t1/2 (R)"]
@@ -1289,7 +1232,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
             cell = tbl_b6.rows[0].cells[j]
             _set_cell_shading(cell, "EAECEE")
             _add_cell_text(cell, h, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7.5))
-        for i, row_data in enumerate(c["pk_subject_table"][:30], 1):
+        for i, row_data in enumerate(c["pk_subject_table"], 1):
             r = tbl_b6.rows[i]
             _add_cell_text(r.cells[0], row_data["stt"], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7))
             _add_cell_text(r.cells[1], row_data["subject_id"], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7))
@@ -1307,9 +1250,9 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Dữ liệu Bảng 6 sẽ tự động điền khi chạy phân tích NCA trong ứng dụng]", bold=True)
 
     # Bảng 7
-    _add_p(doc, "Bảng 7. Các thông số dược động học Cmax, AUC chuyển dạng ln của từng cá thể", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "Bảng 7. Các thông số dược động học Cmax, AUC chuyển dạng ln của từng cá thể", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2), style="Caption")
     if c["pk_ln_table"]:
-        tbl_b7 = doc.add_table(rows=min(len(c["pk_ln_table"]) + 1, 31), cols=11)
+        tbl_b7 = doc.add_table(rows=len(c["pk_ln_table"]) + 1, cols=11)
         tbl_b7.alignment = WD_TABLE_ALIGNMENT.CENTER
         _set_table_borders(tbl_b7)
         b7_hdrs = ["STT", "NTN", "Ln Cmax(T)", "Ln Cmax(R)", "ΔLn Cmax", "Ln AUCt(T)", "Ln AUCt(R)", "ΔLn AUCt", "Ln AUCinf(T)", "Ln AUCinf(R)", "ΔLn AUCinf"]
@@ -1317,7 +1260,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
             cell = tbl_b7.rows[0].cells[j]
             _set_cell_shading(cell, "EAECEE")
             _add_cell_text(cell, h, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7.5))
-        for i, row_data in enumerate(c["pk_ln_table"][:30], 1):
+        for i, row_data in enumerate(c["pk_ln_table"], 1):
             r = tbl_b7.rows[i]
             _add_cell_text(r.cells[0], row_data["stt"], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7))
             _add_cell_text(r.cells[1], row_data["subject_id"], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7))
@@ -1333,7 +1276,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     else:
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Dữ liệu Bảng 7 sẽ tự động điền khi chạy phân tích NCA trong ứng dụng]", bold=True)
 
-    _add_p(doc, "Bảng 8. Các thông số dược động học trung bình của thuốc thử và thuốc đối chứng", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 8. Các thông số dược động học trung bình của thuốc thử và thuốc đối chứng", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     if c["pk_summary_s1"]:
         tbl_b8 = doc.add_table(rows=len(c["pk_summary_s1"]) + 1, cols=7)
         tbl_b8.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -1355,12 +1298,12 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Dữ liệu Bảng 8 sẽ tự động điền khi chạy phân tích NCA trong ứng dụng]", bold=True)
 
     _add_p(doc, "", space_after=Pt(4))
-    _add_p(doc, f"Bảng 9. Tỉ số AUC0-t / AUC0-inf: Thuốc thử = {c['auc_ratio_t']:.2f} %; Thuốc đối chứng = {c['auc_ratio_r']:.2f} % (yêu cầu ≥ 80.00%).", italic=True, font_size=Pt(9))
+    _add_p(doc, f"Bảng 9. {auc_note}", italic=True, font_size=Pt(9))
 
-    _add_p(doc, "8.4. Đánh giá thống kê tương đương sinh học", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "8.4. Đánh giá thống kê tương đương sinh học", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2), style="Heading 2")
 
     # Bảng 10 (ANOVA)
-    _add_p(doc, "Bảng 10. Phân tích phương sai các thông số AUC0-t, AUC0-inf, Cmax (đã chuyển dạng ln)", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 10. Phân tích phương sai các thông số AUC0-t, AUC0-inf, Cmax (đã chuyển dạng ln)", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     if c["anova_table"]:
         tbl_b10 = doc.add_table(rows=len(c["anova_table"]) + 1, cols=7)
         tbl_b10.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -1383,7 +1326,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Dữ liệu Bảng 10 sẽ tự động điền khi chạy phân tích BE ANOVA trong ứng dụng]", bold=True)
 
     # Bảng 11 (90% CI)
-    _add_p(doc, "Bảng 11. Kết quả xác định khoảng tin cậy 90%", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "Bảng 11. Kết quả xác định khoảng tin cậy 90%", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2), style="Caption")
     if c["be_summary_table"]:
         tbl_b11 = doc.add_table(rows=len(c["be_summary_table"]) + 1, cols=5)
         tbl_b11.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -1404,7 +1347,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Dữ liệu Bảng 11 sẽ tự động điền khi chạy phân tích BE trong ứng dụng]", bold=True)
 
     # Bảng 12 (Power_TOST)
-    _add_p(doc, "Bảng 12. Kết quả giá trị Power (Power_TOST)", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "Bảng 12. Kết quả giá trị Power (Power_TOST)", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2), style="Caption")
     if c["be_power_table"]:
         tbl_b12 = doc.add_table(rows=len(c["be_power_table"]) + 1, cols=4)
         tbl_b12.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -1433,9 +1376,9 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     )
 
     # Bảng 13 (Tmax Wilcoxon)
-    _add_p(doc, "Bảng 13. So sánh giá trị Tmax theo phương pháp thống kê phi tham số (Wilcoxon Signed Rank Test)", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2))
-    if c["tmax_wilcoxon_table"]:
-        tbl_b13 = doc.add_table(rows=min(len(c["tmax_wilcoxon_table"]) + 1, 31), cols=7)
+    _add_p(doc, "Bảng 13. So sánh giá trị Tmax theo phương pháp thống kê phi tham số (Wilcoxon Signed Rank Test)", bold=True, font_size=Pt(9.5), space_before=Pt(6), space_after=Pt(2), style="Caption")
+    if c["tmax_wilcoxon_table"] and c["wilcoxon_p"] is not None and c["wilcoxon_stat"] is not None:
+        tbl_b13 = doc.add_table(rows=len(c["tmax_wilcoxon_table"]) + 1, cols=7)
         tbl_b13.alignment = WD_TABLE_ALIGNMENT.CENTER
         _set_table_borders(tbl_b13)
         b13_hdrs = ["NTN", f"Tmax {c['test_product']}", f"Tmax {c['ref_product']}", "Chênh lệch", "Xếp hạng", "Hạng (+)", "Hạng (-)"]
@@ -1443,7 +1386,7 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
             cell = tbl_b13.rows[0].cells[j]
             _set_cell_shading(cell, "EAECEE")
             _add_cell_text(cell, h, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8))
-        for i, row_data in enumerate(c["tmax_wilcoxon_table"][:30], 1):
+        for i, row_data in enumerate(c["tmax_wilcoxon_table"], 1):
             r = tbl_b13.rows[i]
             _add_cell_text(r.cells[0], row_data["subject_id"], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(7.5))
             _add_cell_text(r.cells[1], row_data["t_val"], align=WD_ALIGN_PARAGRAPH.RIGHT, font_size=Pt(7.5))
@@ -1464,14 +1407,14 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
     else:
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Dữ liệu Bảng 13 sẽ tự động điền khi chạy so sánh Tmax Wilcoxon trong ứng dụng]", bold=True)
 
-    _add_p(doc, "8.5. Bàn luận", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
+    _add_p(doc, "8.5. Bàn luận", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2), style="Heading 2")
     if c["is_demo"]:
         _add_p(doc, "Các thông số PK, khoảng tin cậy và quyết định trong báo cáo được tính từ dữ liệu giả lập. Chỉ sử dụng để thực hành đọc kết quả, kiểm tra giả định và giới hạn của phương pháp.", space_after=Pt(6))
     else:
         _add_p(doc, "[YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Bàn luận kết quả PK/BE đối chiếu tài liệu khoa học, sai lệch đề cương và dữ liệu an toàn thực tế]", space_after=Pt(6))
 
     # Section 9
-    _add_p(doc, "9. KẾT LUẬN", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
+    _add_p(doc, "9. Kết luận", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
     if c["is_demo"]:
         _add_p(doc, "KẾT LUẬN BÀI THỰC HÀNH: Kết quả phân tích trong các bảng là kết quả mô phỏng dùng để học các bước QC, NCA và BE. Không được dùng làm bằng chứng về tương đương sinh học hoặc an toàn của một sản phẩm thực tế.", space_after=Pt(12))
     elif not c["has_run"]:
@@ -1492,35 +1435,25 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
                     f"{idx}. Khoảng tin cậy 90% của tỷ số trung bình nhân (GMR) đối với {row['param']} là {row['ci']}, "
                     f"tiêu chuẩn chấp nhận {row['criteria']} ({row['decision'].lower()})."
                 )
-            next_idx = len(c["be_summary_table"]) + 1
         else:
-            concl_bullets.append("1. Khoảng tin cậy 90% của tỷ số trung bình nhân (GMR) AUC0-t nằm trong khoảng chấp nhận 80.00% – 125.00%.")
-            concl_bullets.append("2. Khoảng tin cậy 90% của tỷ số trung bình nhân (GMR) Cmax nằm trong khoảng chấp nhận 80.00% – 125.00%.")
-            next_idx = 3
-
-        concl_bullets.append(f"{next_idx}. Giá trị Tmax của hai chế phẩm khác nhau không có ý nghĩa thống kê theo phép kiểm định phi tham số Wilcoxon.")
-        concl_bullets.append(f"{next_idx + 1}. Cả hai chế phẩm đều an toàn và dung nạp tốt trên người tình nguyện khỏe mạnh.")
-        concl_bullets.append("")
-        if c["is_overall_be_pass"]:
-            concl_bullets.append(
-                f"KẾT LUẬN CHUNG: Chế phẩm thuốc thử {c['test_product']} do {c['sponsor']} sản xuất "
-                f"TƯƠNG ĐƯƠNG SINH HỌC IN VIVO so với thuốc đối chứng {c['ref_product']} do {c['ref_mfr']} sản xuất "
-                f"theo quy định hiện hành của Bộ Y tế Việt Nam và hướng dẫn của ASEAN."
-            )
-        else:
-            concl_bullets.append(
-                f"KẾT LUẬN CHUNG: Chế phẩm thuốc thử {c['test_product']} do {c['sponsor']} sản xuất "
-                f"KHÔNG TƯƠNG ĐƯƠNG SINH HỌC IN VIVO so với thuốc đối chứng {c['ref_product']} do {c['ref_mfr']} sản xuất "
-                f"theo quy định hiện hành của Bộ Y tế Việt Nam và hướng dẫn của ASEAN do không đáp ứng khoảng chấp nhận tương đương sinh học."
-            )
-        _add_p(doc, "\n".join(concl_bullets), space_after=Pt(12))
+            concl_bullets.append("[CẦN BỔ SUNG DỮ LIỆU] Chưa có kết quả BE theo chỉ số PK.")
+        concl_bullets.append(f"Quyết định cấp nghiên cứu trong snapshot phân tích: {c['study_decision']}.")
+        for item in concl_bullets:
+            _add_p(doc, item, space_after=Pt(6))
 
     # Section 10: Appendices
-    _add_p(doc, "10. DANH MỤC CÁC PHỤ LỤC", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93))
+    _add_p(doc, "10. Danh mục các phụ lục", bold=True, font_size=Pt(12), space_before=Pt(8), space_after=Pt(4), color=RGBColor(26, 54, 93), style="Heading 1")
     for app_no, app_title, sub_items in VKNT_REPORT_APPENDICES:
         _add_p(doc, f"{app_no}. {app_title}", bold=True, font_size=Pt(10), space_before=Pt(3), space_after=Pt(1))
         for s_no, s_title in sub_items:
             _add_p(doc, f"    {s_no}. {s_title}", font_size=Pt(9), space_after=Pt(1))
+
+    for table in doc.tables:
+        format_word_table(table, header=table._tbl not in (tbl_info._tbl, tbl_sign._tbl, tbl_syn._tbl))
+    if c["has_run"]:
+        doc.add_heading("11. Bảng và hình phân tích chi tiết", 1)
+        doc.add_paragraph(f"Nguồn: snapshot phân tích {c['run']['snapshot_hash']}.")
+        word_exhibits(doc, *analysis_exhibits(c["run"]))
 
     buffer = io.BytesIO()
     doc.save(buffer)
@@ -1532,169 +1465,12 @@ def docx_report_vknt(project: Project, run_index: int = -1, language: str = "vi"
 # ---------------------------------------------------------------------------
 
 def pdf_report_vknt(project: Project, run_index: int = -1, language: str = "vi") -> bytes:
-    """Generate PDF Clinical Study Report matching MOH / VKNT TP.HCM format."""
-    from be_app.reporting import _register_pdf_font
-    c = build_vknt_report_data(project, run_index)
-    font = _register_pdf_font()
-    styles = getSampleStyleSheet()
-
-    for s_name in ("Title", "Normal", "Heading1", "Heading2"):
-        styles[s_name].fontName = font
-        styles[s_name].textColor = colors.black
-
-    styles["Normal"].fontSize, styles["Normal"].leading = 8.5, 11.5
-    styles["Heading1"].fontSize, styles["Heading1"].leading = 11, 14
-    styles["Heading2"].fontSize, styles["Heading2"].leading = 9.5, 12.5
-
-    small_style = ParagraphStyle("StdSmall", fontName=font, fontSize=7.5, leading=10)
-    bold_small = ParagraphStyle("StdBoldSmall", fontName=font, fontSize=7.5, leading=10, fontBold=True)
-
-    def table_header(*labels: str) -> list[Paragraph]:
-        return [Paragraph(escape(label), small_style) for label in labels]
-
-    def p_text(val: str, style="Normal"):
-        if REQ_USER_INPUT_PREFIX_VI in val or LEGACY_MISSING_VI in val or "[" in val:
-            parts = val.split("[")
-            formatted = escape(parts[0])
-            for part in parts[1:]:
-                if "]" in part:
-                    b_text, rest = part.split("]", 1)
-                    formatted += f"<font color='#B42814'><b>[{escape(b_text)}]</b></font>{escape(rest)}"
-                else:
-                    formatted += f"[{escape(part)}"
-            formatted = formatted.replace("\n", "<br/>")
-            return Paragraph(formatted, styles[style])
-        return Paragraph(escape(val).replace("\n", "<br/>"), styles[style])
-
-    elements = []
-
-    # Title & Header
-    elements.append(Paragraph(f"<b>{escape(c['cro'].upper())}</b>", styles["Heading1"]))
-    elements.append(Paragraph("<b>BÁO CÁO KẾT QUẢ NGHIÊN CỨU TƯƠNG ĐƯƠNG SINH HỌC</b>", styles["Heading1"]))
-    elements.append(Paragraph(f"<b>Đề tài: {escape(c['study_title'])}</b>", styles["Normal"]))
-    elements.append(Paragraph(f"Mã số đề tài: {c['study_id']} · Đơn vị yêu cầu: {escape(c['sponsor'])}", styles["Normal"]))
-    if c["is_demo"]:
-        elements.append(p_text("DỮ LIỆU GIẢ LẬP HỌC THỬ — CHỈ DÙNG ĐÀO TẠO, KHÔNG CÓ KẾT LUẬN NGHIÊN CỨU THỰC"))
-    elements.append(Spacer(1, 0.4 * cm))
-
-    # Tóm tắt kết quả
-    elements.append(Paragraph("<b>TÓM TẮT KẾT QUẢ NGHIÊN CỨU (SYNOPSIS)</b>", styles["Heading2"]))
-    elements.append(p_text(
-        f"Nghiên cứu thiết kế {c['design_description']}, đơn liều, cỡ mẫu {c['n_enrolled']}. "
-        f"Thuốc thử: {c['test_product']} ({c['substance']} {c['dose']}) — Lô: {c['test_batch']}. "
-        f"Thuốc đối chứng: {c['ref_product']} ({c['substance']} {c['dose']}) — Lô: {c['ref_batch']}."
-    ))
-    elements.append(Spacer(1, 0.3 * cm))
-
-    # Bảng S1
-    if c["pk_summary_s1"]:
-        elements.append(Paragraph("<b>Bảng S1. Thông số dược động học trung bình</b>", styles["Heading2"]))
-        if c["pk_replicate_note"]:
-            elements.append(p_text(c["pk_replicate_note"]))
-        s1_data = [table_header("Thông số", "Thuốc", "TB cộng", "TB nhân", "SD", "CV (%)", "Min – Max")]
-        for r in c["pk_summary_s1"]:
-            s1_data.append([
-                Paragraph(r["param"], small_style),
-                Paragraph(r["treatment"], small_style),
-                Paragraph(r["mean"], small_style),
-                Paragraph(r["geomean"], small_style),
-                Paragraph(r["sd"], small_style),
-                Paragraph(r["cv"], small_style),
-                Paragraph(r["range"], small_style),
-            ])
-        t_s1 = Table(s1_data, colWidths=[3.2 * cm, 2.5 * cm, 1.8 * cm, 1.8 * cm, 1.6 * cm, 1.6 * cm, 3.2 * cm])
-        t_s1.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EAECEE")),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D3D3D3")),
-            ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ]))
-        elements.append(t_s1)
-        elements.append(Spacer(1, 0.3 * cm))
-
-    # Bảng S3 (90% CI)
-    if c["be_summary_table"]:
-        elements.append(Paragraph("<b>Bảng S3. Kết quả xác định khoảng tin cậy 90%</b>", styles["Heading2"]))
-        s3_data = [table_header("Thông số", "Tỉ số GMR (%)", "Khoảng tin cậy 90%", "Tiêu chuẩn chấp nhận", "Kết luận")]
-        for r in c["be_summary_table"]:
-            s3_data.append([
-                Paragraph(r["param"], bold_small),
-                Paragraph(r["gmr"], small_style),
-                Paragraph(r["ci"], small_style),
-                Paragraph(r["criteria"], small_style),
-                Paragraph(r["decision"], small_style),
-            ])
-        t_s3 = Table(s3_data, colWidths=[3.0 * cm, 2.6 * cm, 3.5 * cm, 3.5 * cm, 3.5 * cm])
-        t_s3.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EAECEE")),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D3D3D3")),
-            ("ALIGN", (1, 1), (-1, -1), "CENTER"),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ]))
-        elements.append(t_s3)
-        elements.append(Spacer(1, 0.3 * cm))
-
-    # Bảng 12 (Power_TOST)
-    if c["be_power_table"]:
-        elements.append(Paragraph("<b>Bảng 12. Kết quả giá trị Power (Power_TOST)</b>", styles["Heading2"]))
-        pow_data = [table_header("Thông số", "Power_TOST (%)", "Tiêu chuẩn quy định", "Đánh giá")]
-        for r in c["be_power_table"]:
-            pow_data.append([
-                Paragraph(r["param"], bold_small),
-                Paragraph(r["power_tost"], small_style),
-                Paragraph(r["criteria"], small_style),
-                Paragraph(r["status"], small_style),
-            ])
-        t_pow = Table(pow_data, colWidths=[3.5 * cm, 3.0 * cm, 3.5 * cm, 6.0 * cm])
-        t_pow.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EAECEE")),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D3D3D3")),
-            ("ALIGN", (1, 1), (-1, -1), "CENTER"),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ]))
-        elements.append(t_pow)
-        elements.append(p_text(
-            "<i>Ghi chú: Lực kiểm định được tính bằng phương pháp Two One-Sided Tests (Power_TOST) "
-            "dựa trên phân phối t không trung tâm. Báo cáo không sử dụng chỉ số Power_80_20.</i>",
-            style="Normal"
-        ))
-        elements.append(Spacer(1, 0.4 * cm))
-
-    # Kết luận chung
-    elements.append(Paragraph("<b>KẾT LUẬN</b>", styles["Heading1"]))
-    if c["is_demo"]:
-        elements.append(p_text(
-            "KẾT LUẬN BÀI THỰC HÀNH: Các bảng PK/BE là kết quả tính từ dữ liệu giả lập. "
-            "Chỉ dùng cho đào tạo, không xác nhận tương đương sinh học hoặc an toàn của sản phẩm thực tế."
-        ))
-    elif not c["has_run"]:
-        elements.append(p_text(
-            f"Hai chế phẩm {c['dosage_form']} {c['test_product']} do {c['sponsor']} sản xuất và {c['ref_product']} "
-            f"do {c['ref_mfr']} sản xuất: [YÊU CẦU NGƯỜI DÙNG BỔ SUNG: Kết luận sẽ được tự động trích xuất theo số liệu phân tích BE thực tế]."
-        ))
-    else:
-        concl_pdf_text = "TƯƠNG ĐƯƠNG SINH HỌC IN VIVO" if c["is_overall_be_pass"] else "KHÔNG TƯƠNG ĐƯƠNG SINH HỌC IN VIVO do không đáp ứng khoảng chấp nhận tương đương sinh học"
-        elements.append(p_text(
-            f"Hai chế phẩm {c['dosage_form']} {c['test_product']} do {c['sponsor']} sản xuất và {c['ref_product']} "
-            f"do {c['ref_mfr']} sản xuất {concl_pdf_text} theo quy định hiện hành của Bộ Y tế Việt Nam và hướng dẫn của ASEAN."
-        ))
-
-    buffer = io.BytesIO()
-    doc_pdf = SimpleDocTemplate(
-        buffer,
-        leftMargin=1.5 * cm,
-        rightMargin=1.5 * cm,
-        topMargin=1.5 * cm,
-        bottomMargin=1.5 * cm,
+    """Render the complete standard report in PDF with a hierarchical outline."""
+    return standard_template_pdf(
+        docx_report_vknt(project, run_index=run_index, language=language),
+        STATUS_VI,
+        footer=software_attribution(language),
     )
-    doc_pdf.build(elements)
-    return buffer.getvalue()
 
 
 def blank_report_vknt(language: str = "vi") -> bytes:

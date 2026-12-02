@@ -19,8 +19,9 @@ from docx.shared import Cm, Pt, RGBColor
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyle
 
+from be_app.analysis_report_content import pdf_exhibits, planning_exhibits, word_exhibits
 from be_app.branding import software_attribution
 from be_app.design import SEQUENCES
 from be_app.document_standards import (
@@ -34,6 +35,7 @@ from be_app.protocol_vknt_template import (
     pdf_protocol_vknt,
 )
 from be_app.regulations import RULES, capability_for
+from be_app.report_layout import OutlinePDF, style_word
 from be_app.reporting import _register_pdf_font
 
 MISSING = "[CẦN BỔ SUNG / XÁC NHẬN]"
@@ -365,19 +367,10 @@ def docx_protocol(
     content = protocol_content(project, details, valid_plan=valid_plan)
     doc = Document()
     sec = doc.sections[0]
-    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
-    sec.top_margin = sec.bottom_margin = Cm(2)
-    sec.left_margin = sec.right_margin = Cm(1.8)
+    style_word(doc)
 
     for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3"):
         style = doc.styles[name]
-        style.font.name = "Arial"
-        style.font.color.rgb = RGBColor(0, 0, 0)
-        fonts = style.element.get_or_add_rPr().find(qn("w:rFonts"))
-        for attribute in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
-            fonts.attrib.pop(qn("w:" + attribute), None)
-        for attribute in ("eastAsia", "cs"):
-            fonts.set(qn("w:" + attribute), "Arial")
         properties = style.element.find(qn("w:pPr"))
         if properties is not None:
             for border in properties.findall(qn("w:pBdr")):
@@ -429,7 +422,7 @@ def docx_protocol(
     table = doc.add_table(rows=0, cols=2)
     table.style = "Table Grid"
     table.autofit = False
-    col_widths = [Cm(5.0), Cm(12.4)]
+    col_widths = [Cm(5.0), Cm(11.2)]
     for column, width in zip(table.columns, col_widths, strict=True):
         column.width = width
 
@@ -503,6 +496,9 @@ def docx_protocol(
             else:
                 p.add_run(item)
 
+    if valid_plan and (valid_plan.get("results") or valid_plan.get("curve")):
+        doc.add_heading("Phụ lục tính cỡ mẫu", level=1)
+        word_exhibits(doc, *planning_exhibits(valid_plan))
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
@@ -570,6 +566,9 @@ def pdf_protocol(
             elements.append(para(item))
         elements.append(Spacer(1, 5))
 
+    if valid_plan and (valid_plan.get("results") or valid_plan.get("curve")):
+        elements.append(para("Phụ lục tính cỡ mẫu", "Heading1"))
+        pdf_exhibits(elements, *planning_exhibits(valid_plan), 16.5 * cm, font, styles)
     out = io.BytesIO()
 
     def page(canvas, document):
@@ -578,7 +577,7 @@ def pdf_protocol(
         canvas.drawString(1.6 * cm, 1.1 * cm, software_attribution("vi"))
         canvas.drawRightString(19.2 * cm, 1.1 * cm, f"{content['study_id']} | {document.page}")
 
-    SimpleDocTemplate(
+    OutlinePDF(
         out,
         pagesize=(21 * cm, 29.7 * cm),
         leftMargin=2 * cm,

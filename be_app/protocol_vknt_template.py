@@ -1,7 +1,4 @@
-"""Mẫu đề cương nghiên cứu tương đương sinh học chuẩn (Đầy đủ theo quy định Bộ Y tế & Hướng dẫn quốc tế).
-
-Tuân thủ đầy đủ quy định về đề cương nghiên cứu tương đương sinh học của Bộ Y tế (Thông tư 08/2022/TT-BYT,
-Thông tư 29/2018/TT-BYT, Phụ lục 10.1.1) và các hướng dẫn quốc tế ASEAN, ICH M13A, ICH M10, EMA, US-FDA.
+"""Mẫu dự thảo đề cương nghiên cứu tương đương sinh học.
 
 Provides full, high-fidelity Word (.docx) and PDF (.pdf) generation. Automatically binds
 available study data from `be_app`, and marks missing or unprovided items with standard
@@ -12,7 +9,6 @@ from __future__ import annotations
 
 import io
 from datetime import datetime
-from xml.sax.saxutils import escape
 
 from docx import Document
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
@@ -20,19 +16,8 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
-from reportlab.lib import colors
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import cm
-from reportlab.platypus import (
-    HRFlowable,
-    KeepTogether,
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
-)
 
+from be_app.analysis_report_content import planning_exhibits, word_exhibits
 from be_app.branding import software_attribution
 from be_app.design import SEQUENCES
 from be_app.document_standards import (
@@ -42,7 +27,7 @@ from be_app.document_standards import (
 )
 from be_app.persistence import Project
 from be_app.regulations import RULES, capability_for
-from be_app.reporting import _register_pdf_font
+from be_app.report_layout import format_word_table, standard_template_pdf, style_word
 
 STATUS_VI = "DỰ THẢO ĐỀ CƯƠNG — CHƯA ĐƯỢC PHÊ DUYỆT"
 CONTROLLED_LABEL = "ĐƯỢC KIỂM SOÁT / Controlled Copy"
@@ -386,12 +371,15 @@ def _add_p(
     space_after: Pt = Pt(3),
     space_before: Pt = Pt(0),
     color: RGBColor | None = None,
+    style: str | None = None,
 ) -> None:
-    p = doc.add_paragraph()
+    p = doc.add_paragraph(style=style)
     p.alignment = align
     p.paragraph_format.space_before = space_before
     p.paragraph_format.space_after = space_after
     p.paragraph_format.line_spacing = 1.15
+    if style == "Caption":
+        p.paragraph_format.keep_with_next = True
 
     if REQ_USER_INPUT_PREFIX_VI in text or LEGACY_MISSING_VI in text:
         parts = text.split("[")
@@ -443,24 +431,8 @@ def docx_protocol_vknt(
     c = build_vknt_protocol_content(project, details, valid_plan=valid_plan)
     doc = Document()
 
-    # Page setup (A4 standard)
+    style_word(doc)
     sec = doc.sections[0]
-    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
-    sec.top_margin = Cm(2.0)
-    sec.bottom_margin = Cm(2.0)
-    sec.left_margin = Cm(2.5)
-    sec.right_margin = Cm(2.0)
-
-    # Base styles
-    for style_name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3"):
-        s = doc.styles[style_name]
-        s.font.name = "Arial"
-        s.font.color.rgb = RGBColor(0, 0, 0)
-        fonts = s.element.get_or_add_rPr().find(qn("w:rFonts"))
-        for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
-            fonts.attrib.pop(qn("w:" + attr), None)
-        for attr in ("eastAsia", "cs"):
-            fonts.set(qn("w:" + attr), "Arial")
 
     # Header & Footer setup
     header = sec.header.paragraphs[0]
@@ -482,7 +454,7 @@ def docx_protocol_vknt(
     _add_p(doc, c["institution"].upper(), bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(12), space_after=Pt(36))
 
     _add_p(doc, "PHỤ LỤC 10.1.1", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(15), space_after=Pt(14), color=RGBColor(30, 70, 140))
-    _add_p(doc, "ĐỀ CƯƠNG NGHIÊN CỨU", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(18), space_after=Pt(24))
+    _add_p(doc, "ĐỀ CƯƠNG NGHIÊN CỨU TƯƠNG ĐƯƠNG SINH HỌC", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(16), space_after=Pt(24), style="Title")
 
     _add_p(doc, CONTROLLED_LABEL, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(10), color=RGBColor(180, 40, 40), space_after=Pt(4))
     _add_p(doc, CONFIDENTIAL_LABEL, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(9), color=RGBColor(120, 120, 120), space_after=Pt(120))
@@ -529,7 +501,7 @@ def docx_protocol_vknt(
     # -----------------------------------------------------------------------
     # 3. BẢNG THÔNG TIN NHÂN SỰ VÀ ĐƠN VỊ THỰC HIỆN
     # -----------------------------------------------------------------------
-    _add_p(doc, "ĐỀ CƯƠNG NGHIÊN CỨU — THÔNG TIN CHUNG", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(13), space_after=Pt(10), color=RGBColor(20, 50, 110))
+    _add_p(doc, "Thông tin chung", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(13), space_after=Pt(10), style="Heading 1")
 
     tbl_contacts = doc.add_table(rows=0, cols=2)
     tbl_contacts.style = "Table Grid"
@@ -547,7 +519,7 @@ def docx_protocol_vknt(
     # -----------------------------------------------------------------------
     # 4. TÓM TẮT NGHIÊN CỨU (Study Synopsis)
     # -----------------------------------------------------------------------
-    _add_p(doc, "TÓM TẮT NGHIÊN CỨU (STUDY SYNOPSIS)", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(13), space_after=Pt(10), color=RGBColor(20, 50, 110))
+    _add_p(doc, "Tóm tắt nghiên cứu", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(13), space_after=Pt(10), style="Heading 1")
 
     tbl_syn = doc.add_table(rows=3, cols=2)
     tbl_syn.style = "Table Grid"
@@ -579,7 +551,7 @@ def docx_protocol_vknt(
     _add_p(doc, f"Định lượng {c['active_ing']} trong huyết tương người bằng phương pháp sắc ký lỏng ghép nối khối phổ hai lần (LC-MS/MS) với chất chuẩn nội phù hợp, được thẩm định đầy đủ theo hướng dẫn của US-FDA, EMA và ICH M10 (độ chọn lọc, tính tuyến tính, độ đúng, độ chính xác, hiệu suất chiết, độ nhiễm chéo, hiệu ứng nền, độ ổn định).")
 
     _add_p(doc, "Phương pháp phân tích thống kê:", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
-    _add_p(doc, f"Tính toán các thông số dược động học phi ngăn (NCA): Cmax, AUC0-t, AUC0-inf, Tmax, t1/2, Kel, %AUCextrap. Phân tích phương sai ANOVA trên ln(Cmax), ln(AUC0-t), ln(AUC0-inf). Hai chế phẩm được kết luận tương đương sinh học khi khoảng tin cậy 90% (CI 90%) của tỷ số trung bình nhân GMR (T/R) cho Cmax và AUC0-t nằm hoàn toàn trong khoảng [80.00% - 125.00%]. Kiểm định Wilcoxon signed-rank đối với Tmax. Báo cáo giá trị Power (sức mạnh thống kê).")
+    _add_p(doc, "Tính toán các thông số dược động học phi ngăn (NCA): Cmax, AUC0-t, AUC0-inf, Tmax, t1/2, Kel, %AUCextrap. Phân tích phương sai ANOVA trên ln(Cmax), ln(AUC0-t), ln(AUC0-inf). Hai chế phẩm được kết luận tương đương sinh học khi khoảng tin cậy 90% (CI 90%) của tỷ số trung bình nhân GMR (T/R) cho Cmax và AUC0-t nằm hoàn toàn trong khoảng [80.00% - 125.00%]. Kiểm định Wilcoxon signed-rank đối với Tmax. Báo cáo giá trị Power (sức mạnh thống kê).")
 
     doc.add_page_break()
 
@@ -626,13 +598,13 @@ def docx_protocol_vknt(
     # -----------------------------------------------------------------------
 
     # MỤC 1
-    _add_p(doc, "1. ĐẠO ĐỨC TRONG NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "1. Đạo đức trong nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, f"Nghiên cứu được đệ trình và phê duyệt bởi Hội đồng Đạo đức trong nghiên cứu y sinh học cơ sở ({_field('', 'Quyết định thành lập và mã số IRB', 'Nhập số quyết định thành lập HĐĐĐ và mã số chứng nhận IRB')}) hoạt động theo Thông tư số 45/2017/TT-BYT ngày 16/11/2017 của Bộ Y tế về 'Quy định việc thành lập, chức năng, nhiệm vụ, quyền hạn của Hội đồng đạo đức trong nghiên cứu y sinh học'. Nghiên cứu tuân thủ các nguyên tắc của Thực hành tốt thử thuốc trên lâm sàng theo Thông tư số 29/2018/TT-BYT ngày 29/10/2018 và Thông tư 03/2012/TT-BYT ngày 02/02/2012 của Bộ Y tế.")
     _add_p(doc, f"Nghiên cứu được tiến hành trên tinh thần của Tuyên ngôn Helsinki, hướng dẫn ICH E6(R3) về Thực hành tốt lâm sàng (GCP) và tuân thủ các quy trình thao tác chuẩn (SOP), quy định GLP của {c['institution']}.")
     _add_p(doc, "Nghiên cứu chỉ được phép khởi động sau khi có văn bản chấp thuận chính thức từ Hội đồng Đạo đức. Nghiên cứu viên chính chịu trách nhiệm đệ trình, lưu giữ hồ sơ và các biên bản thẩm định của Hội đồng. Người tình nguyện được cung cấp đầy đủ thông tin về thuốc, quyền lợi, nghĩa vụ, rủi ro tiềm tàng và tự nguyện ký vào bản 'Phiếu cung cấp thông tin và chấp thuận tình nguyện tham gia nghiên cứu' (ICF) theo mẫu đã được Hội đồng Đạo đức phê duyệt.")
 
     # MỤC 2
-    _add_p(doc, f"2. TỔNG QUAN VỀ {c['active_ing'].upper()}", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, f"2. Tổng quan về {c['active_ing']}", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     if c["is_fexo"]:
         _add_p(doc, "Dược lý và cơ chế tác dụng:", bold=True, font_size=Pt(10), space_before=Pt(3), space_after=Pt(1))
         _add_p(doc, "Fexofenadin là thuốc kháng histamin thế hệ hai, có tác dụng đối kháng đặc hiệu và chọn lọc trên thụ thể H1 ngoại vi. Thuốc là một chất chuyển hóa có hoạt tính của terfenadin, cạnh tranh với histamin tại thụ thể H1 ở đường tiêu hóa, mạch máu và đường hô hấp, nhưng không gây kéo dài khoảng QT và không có độc tính trên tim. Ở liều điều trị, fexofenadin không gây ngủ hay ảnh hưởng đến hệ thần kinh trung ương.")
@@ -647,22 +619,22 @@ def docx_protocol_vknt(
         _add_p(doc, f"Đặc điểm dược động học: {c['active_ing']} được hấp thu qua đường {study.route}, thời gian bán thải t1/2, con đường chuyển hóa và thải trừ chính cần được đối chiếu để xác định thời gian washout tối thiểu >= 5-7 lần t1/2 và lịch lấy mẫu bao phủ ít nhất 80% AUC0-inf.")
 
     # MỤC 3
-    _add_p(doc, "3. MỤC TIÊU NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
-    _add_p(doc, "3.1. Dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(2), space_after=Pt(2))
+    _add_p(doc, "3. Mục tiêu nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
+    _add_p(doc, "3.1. Dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(2), space_after=Pt(2), style="Heading 2")
     _add_p(doc, f"Mục tiêu của nghiên cứu là đánh giá tương đương sinh học in vivo giữa {c['test_form']} {c['test_prod']} ({c['active_ing']} {c['test_strength']}) do {c['test_mfr']} sản xuất và {c['ref_form']} {c['ref_prod']} ({c['active_ing']} {c['ref_strength']}) do {c['ref_mfr']} sản xuất thông qua việc so sánh các thông số dược động học chính ({', '.join(c['primary_endpoints'])}) và phụ ({', '.join(c['secondary_endpoints'])}).")
-    _add_p(doc, "3.2. An toàn", bold=True, font_size=Pt(10.5), space_before=Pt(2), space_after=Pt(2))
+    _add_p(doc, "3.2. An toàn", bold=True, font_size=Pt(10.5), space_before=Pt(2), space_after=Pt(2), style="Heading 2")
     _add_p(doc, "Theo dõi, ghi nhận và đánh giá toàn diện tính an toàn, khả năng dung nạp của thuốc trên người tình nguyện trong suốt quá trình thử nghiệm.")
 
     # MỤC 4
-    _add_p(doc, "4. THIẾT KẾ NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "4. Thiết kế nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, f"Phương pháp nghiên cứu: {c['design_str']}, {c['single_dose_str']}, ngẫu nhiên hóa, {c['fed_str']}.")
     _add_p(doc, f"Cỡ mẫu nghiên cứu dự kiến: {c['sample_size_str']}. Các đối tượng được phân ngẫu nhiên thành các nhóm trình tự ({', '.join(SEQUENCES.get(study.design, ['TR', 'RT']))}). Giai đoạn 1: nhóm 1 uống thuốc thử (T), nhóm 2 uống thuốc đối chứng (R); Giai đoạn 2: thực hiện ngược lại.")
     _add_p(doc, f"Thời gian thải trừ (washout) giữa 2 giai đoạn: {c['washout_val']} (đảm bảo ít nhất gấp 5-7 lần thời gian bán thải t1/2 để nồng độ trước liều kỳ 2 dưới ngưỡng phát hiện hoặc < 5% Cmax).")
-    _add_p(doc, f"NTN có mặt tại cơ sở thử nghiệm lâm sàng vào chiều/tối trước ngày cho uống thuốc (Ngày 1 và Ngày 8). NTN lưu trú tại trung tâm trong suốt 24 giờ sau khi uống thuốc và trở lại lấy mẫu ngoại trú theo đúng lịch trình.")
+    _add_p(doc, "NTN có mặt tại cơ sở thử nghiệm lâm sàng vào chiều/tối trước ngày cho uống thuốc (Ngày 1 và Ngày 8). NTN lưu trú tại trung tâm trong suốt 24 giờ sau khi uống thuốc và trở lại lấy mẫu ngoại trú theo đúng lịch trình.")
 
     # MỤC 5
-    _add_p(doc, "5. TUYỂN CHỌN NGƯỜI TÌNH NGUYỆN (NTN)", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
-    _add_p(doc, "5.1. Tiêu chuẩn chọn lựa (Inclusion Criteria):", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "5. Tuyển chọn người tình nguyện (NTN)", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
+    _add_p(doc, "5.1. Tiêu chuẩn chọn lựa (Inclusion Criteria):", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 2")
     inclusion_items = [
         "Người tình nguyện khỏe mạnh nam hoặc nữ, độ tuổi từ 18 đến 50 (hoặc 18-55).",
         "Chỉ số khối cơ thể BMI từ 18.0 đến 27.0 kg/m².",
@@ -678,7 +650,7 @@ def docx_protocol_vknt(
     for it in inclusion_items:
         _add_p(doc, f"• {it}", space_after=Pt(1))
 
-    _add_p(doc, "5.2. Tiêu chuẩn loại bỏ (Exclusion Criteria):", bold=True, font_size=Pt(10), space_before=Pt(4), space_after=Pt(1))
+    _add_p(doc, "5.2. Tiêu chuẩn loại bỏ (Exclusion Criteria):", bold=True, font_size=Pt(10), space_before=Pt(4), space_after=Pt(1), style="Heading 2")
     exclusion_items = [
         "Kết quả xét nghiệm cận lâm sàng hoặc khám sức khỏe bất thường có ý nghĩa lâm sàng.",
         "Mắc bệnh cấp tính hoặc phẫu thuật lớn trong vòng 8 tuần trước nghiên cứu.",
@@ -691,18 +663,18 @@ def docx_protocol_vknt(
         _add_p(doc, f"• {it}", space_after=Pt(1))
 
     # MỤC 6
-    _add_p(doc, "6. RÚT KHỎI NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "6. Rút khỏi nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, "Người tình nguyện có quyền tự nguyện rút khỏi nghiên cứu vào bất kỳ thời điểm nào vì bất kỳ lý do gì mà không bị khiển trách và vẫn được theo dõi kiểm tra sức khỏe chu đáo. Khi đã rút lui, NTN sẽ không được tham gia lại vào nghiên cứu.")
     _add_p(doc, "Nghiên cứu viên chính hoặc bác sĩ lâm sàng có thể quyết định cho NTN ngừng tham gia nghiên cứu trong các trường hợp: xảy ra biến cố bất lợi nặng hoặc nghiêm trọng (SAE); nôn mửa hoặc tiêu chảy trong vòng 6 giờ sau khi uống thuốc; vi phạm nghiêm trọng quy định đề cương; hoặc mất liên lạc.")
     _add_p(doc, "Mọi trường hợp ngừng nghiên cứu sớm phải được ghi nhận rõ lý do, ngày giờ và có chữ ký xác nhận của Nghiên cứu viên trong Hồ sơ NTN.")
 
     # MỤC 7
-    _add_p(doc, "7. QUY TRÌNH CHO UỐNG THUỐC VÀ KIỂM SOÁT ĂN UỐNG", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "7. Quy trình cho uống thuốc và kiểm soát ăn uống", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, f"Mỗi NTN uống 1 liều ({c['test_prod']} hoặc {c['ref_prod']}) tương ứng với {c['dose']} {c['dose_unit']} hoạt chất cùng 240 mL nước đun sôi để nguội ở nhiệt độ phòng. Nuốt nguyên viên thuốc, không nhai hoặc bẻ vỡ viên. Nghiên cứu viên tiến hành kiểm tra khoang miệng ngay sau khi uống để đảm bảo NTN đã nuốt thuốc hoàn toàn.")
     _add_p(doc, "Sau khi uống thuốc, NTN phải ngồi ở tư thế lưng thẳng ít nhất 30 phút (hoặc 2 giờ). Không uống nước trong khoảng 1 giờ trước và 1 giờ sau khi uống thuốc, sau đó được uống nước tự do theo nhu cầu.")
     _add_p(doc, "Chế độ kiểm soát ăn uống: NTN chỉ được ăn bữa ăn chuẩn hóa vào khoảng 4 giờ và 11 giờ sau khi uống thuốc, và ăn bữa ăn nhẹ vào 3 giờ sau bữa ăn chuẩn hóa. Toàn bộ NTN được phục vụ cùng một thực đơn.")
 
-    _add_p(doc, "Bảng 1. Bữa ăn chuẩn hóa (khoảng 4 giờ và 11 giờ sau khi uống thuốc):", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 1. Bữa ăn chuẩn hóa (khoảng 4 giờ và 11 giờ sau khi uống thuốc):", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     tbl_m1 = doc.add_table(rows=1, cols=3)
     tbl_m1.style = "Table Grid"
     tbl_m1.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -720,7 +692,7 @@ def docx_protocol_vknt(
         _add_styled_cell(r, 1, weight, m1_w[1], bold=is_tot, align=WD_ALIGN_PARAGRAPH.CENTER, shading_hex="F8F9FA" if is_tot else None)
         _add_styled_cell(r, 2, kcal, m1_w[2], bold=is_tot, align=WD_ALIGN_PARAGRAPH.RIGHT, shading_hex="F8F9FA" if is_tot else None)
 
-    _add_p(doc, "Bảng 2. Bữa ăn nhẹ (khoảng 3 giờ sau bữa ăn chuẩn hóa):", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2))
+    _add_p(doc, "Bảng 2. Bữa ăn nhẹ (khoảng 3 giờ sau bữa ăn chuẩn hóa):", bold=True, font_size=Pt(9.5), space_before=Pt(4), space_after=Pt(2), style="Caption")
     tbl_m2 = doc.add_table(rows=1, cols=3)
     tbl_m2.style = "Table Grid"
     tbl_m2.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -741,8 +713,8 @@ def docx_protocol_vknt(
     _add_p(doc, "Không uống rượu bia, cà phê, trà, nước tăng lực, nước ép bưởi chùm trong vòng 48 giờ trước khi uống thuốc cho đến khi lấy xong mẫu máu cuối cùng của mỗi giai đoạn. Không sử dụng bất kỳ loại thuốc nào khác trong suốt quá trình tham gia nghiên cứu. Không vận động thể lực nặng 48 giờ trước ngày uống thuốc và trong thời gian lưu trú tại trung tâm.")
 
     # MỤC 8
-    _add_p(doc, "8. KẾ HOẠCH THỰC HIỆN VÀ PHÂN TÍCH", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
-    _add_p(doc, "8.1. Quản lý nghiên cứu và Lịch trình (Schedule of Events):", bold=True, font_size=Pt(10.5), space_before=Pt(2), space_after=Pt(2))
+    _add_p(doc, "8. Kế hoạch thực hiện và phân tích", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
+    _add_p(doc, "8.1. Quản lý nghiên cứu và Lịch trình (Schedule of Events):", bold=True, font_size=Pt(10.5), space_before=Pt(2), space_after=Pt(2), style="Heading 2")
 
     tbl_soe = doc.add_table(rows=1, cols=7)
     tbl_soe.style = "Table Grid"
@@ -770,53 +742,55 @@ def docx_protocol_vknt(
         _add_styled_cell(r, 5, p2, soe_w[5], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5))
         _add_styled_cell(r, 6, ed, soe_w[6], align=WD_ALIGN_PARAGRAPH.CENTER, font_size=Pt(8.5))
 
-    _add_p(doc, "8.2. Đánh giá các thông số dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2))
-    _add_p(doc, "8.2.1. Lấy mẫu máu:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "8.2. Đánh giá các thông số dược động học", bold=True, font_size=Pt(10.5), space_before=Pt(6), space_after=Pt(2), style="Heading 2")
+    _add_p(doc, "8.2.1. Lấy mẫu máu:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 3")
     _add_p(doc, f"Máu tĩnh mạch được lấy qua kim luồn hoặc tiêm trực tiếp vào ống nghiệm tráng chất chống đông K2EDTA. Lịch lấy mẫu: {c['sampling_val']}. Mỗi lần lấy khoảng 5-6 mL máu. Trong vòng 20 phút sau khi lấy, mẫu được ly tâm lạnh ở tốc độ 4000 vòng/phút trong 5-10 phút để tách huyết tương. Huyết tương được chia đều thành 2 ống cryotube (ống phân tích chính và ống lưu dự phòng), dán nhãn mã hóa và bảo quản trong tủ đông âm sâu dưới -70°C cho đến ngày phân tích.")
     _add_p(doc, "Dung sai thời gian lấy mẫu: Trong 24 giờ đầu, sai lệch quá ± 2 đến 5 phút so với thời gian danh định phải ghi rõ lý do vào Hồ sơ NTN. Sau 24 giờ, sai lệch quá ± 30 phút phải ghi rõ lý do. Thời điểm lấy mẫu thực tế được sử dụng để tính toán thông số dược động học.")
 
-    _add_p(doc, "8.2.2. Phương pháp phân tích mẫu sinh học:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "8.2.2. Phương pháp phân tích mẫu sinh học:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 3")
     _add_p(doc, f"Phương pháp phân tích LC-MS/MS định lượng {c['active_ing']} trong huyết tương người được thẩm định đầy đủ theo tiêu chuẩn ICH M10, US-FDA và EMA: tính chọn lọc không bị ảnh hưởng bởi nền mẫu; khoảng tuyến tính phù hợp với nồng độ dự kiến; độ đúng và độ chính xác trong ngày và giữa các ngày <= 15% (riêng LLOQ <= 20%); hiệu ứng nền matrix effect ổn định; độ ổn định mẫu qua các chu kỳ đông-rã, ổn định ngắn hạn và dài hạn.")
 
-    _add_p(doc, "8.2.3. Phân tích dược động học (NCA):", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "8.2.3. Phân tích dược động học (NCA):", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 3")
     _add_p(doc, "Các thông số dược động học phi ngăn (NCA) được tính toán bằng phần mềm chuyên dụng (be_app / Phoenix WinNonlin) theo quy tắc hình thang tuyến tính kết hợp logarit (linear-up / log-down): Cmax, Tmax, AUC0-t, AUC0-inf, t1/2, Kel và %AUCextrap.")
 
-    _add_p(doc, "8.2.4. Phân tích lại mẫu (ISR - Incurred Sample Reanalysis):", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "8.2.4. Phân tích lại mẫu (ISR - Incurred Sample Reanalysis):", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 3")
     _add_p(doc, "Tiến hành phân tích lại mẫu nghiên cứu thực tế theo tiêu chuẩn ICH M10: tối thiểu 10% cho 1000 mẫu đầu tiên và 5% cho các mẫu tiếp theo. Tiêu chuẩn chấp thuận: ít nhất 67% số mẫu phân tích lại có độ sai khác không quá ± 20% so với giá trị ban đầu.")
 
-    _add_p(doc, "8.3. Đánh giá tính an toàn:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "8.3. Đánh giá tính an toàn:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 2")
     _add_p(doc, "Đo sinh hiệu (huyết áp, mạch, thân nhiệt) trước khi uống thuốc, sau khi uống thuốc 4 giờ, 12 giờ, 24 giờ và trước khi NTN ra về. Bác sĩ lâm sàng khám và theo dõi phát hiện kịp thời mọi biến cố bất lợi.")
 
     # MỤC 9
-    _add_p(doc, "9. QUẢN LÝ VÀ BẢO QUẢN THUỐC NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
-    _add_p(doc, "9.1. Ngẫu nhiên hóa và làm mù:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "9. Quản lý và bảo quản thuốc nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
+    _add_p(doc, "9.1. Ngẫu nhiên hóa và làm mù:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 2")
     _add_p(doc, "Bảng ngẫu nhiên hóa được thiết lập bằng phần mềm máy tính có kiểm chứng theo khối (block randomization). Nghiên cứu là thiết kế nhãn mở đối với nghiên cứu viên lâm sàng nhưng làm mù đối với nhân viên phòng phân tích mẫu sinh học (mẫu huyết tương chỉ ghi mã số đối tượng và thời điểm).")
-    _add_p(doc, "9.2. Cung cấp, bảo quản và kiểm soát thuốc:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "9.2. Cung cấp, bảo quản và kiểm soát thuốc:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 2")
     _add_p(doc, f"Thuốc thử ({c['test_prod']}) và thuốc đối chứng ({c['ref_prod']}) được bảo quản ở điều kiện nhiệt độ dưới 30°C, tránh ánh sáng và độ ẩm theo đúng nhãn thuốc. Dược sĩ phụ trách nghiên cứu ghi chép đầy đủ Phiếu theo dõi xuất nhập thuốc (Drug Accountability Log) và lưu giữ mẫu lưu theo quy định (ít nhất 5 năm theo FDA hoặc 1 năm sau hạn dùng theo EMA).")
 
     # MỤC 10
-    _add_p(doc, "10. THEO DÕI VÀ XỬ TRÍ BIẾN CỐ BẤT LỢI (AE / SAE)", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "10. Theo dõi và xử trí biến cố bất lợi (AE / SAE)", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, "Mọi biến cố bất lợi (AE) xuất hiện từ khi NTN ký ICF đến hết thời gian theo dõi đều phải được ghi nhận vào Bệnh án nghiên cứu (CRF) với đầy đủ thông tin: thời điểm bắt đầu/kết thúc, mức độ (nhẹ, trung bình, nặng), mối liên quan nhân quả với thuốc thử (Không liên quan, Ít khả năng, Có thể, Chắc chắn), biện pháp xử trí và kết cục.")
     _add_p(doc, "Quy trình báo cáo khẩn cấp biến cố bất lợi nghiêm trọng (SAE): Trong trường hợp xảy ra SAE gây tử vong hoặc đe dọa tính mạng, Nghiên cứu viên chính phải thông báo khẩn cấp cho Hội đồng Đạo đức trong nghiên cứu y sinh học và Cơ quan Quản lý Dược có thẩm quyền trong vòng 24 giờ, và gửi báo cáo đầy đủ trong vòng 07 ngày làm việc. Các SAE khác phải báo cáo trong vòng 15 ngày làm việc.")
 
     # MỤC 11
-    _add_p(doc, "11. KẾ HOẠCH PHÂN TÍCH THỐNG KÊ (SAP) VÀ CỠ MẪU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
-    _add_p(doc, "11.1. Mô hình phân tích thống kê Dược động học:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "11. Kế hoạch phân tích thống kê (SAP) và cỡ mẫu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
+    _add_p(doc, "11.1. Mô hình phân tích thống kê Dược động học:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 2")
     _add_p(doc, "Phân tích phương sai ANOVA hoặc Mô hình hiệu ứng hỗn hợp (Linear Mixed-Effects Model) trên các thông số đã biến đổi logarit tự nhiên ln(Cmax), ln(AUC0-t), ln(AUC0-inf) với các yếu tố cố định: Trình tự (Sequence), Kỳ (Period), Thuốc (Treatment) và yếu tố ngẫu nhiên Đối tượng lồng trong trình tự [Subject(Sequence)].")
     _add_p(doc, "Tiêu chuẩn chấp thuận tương đương sinh học (BE Acceptance Criteria):")
     _add_p(doc, "Khoảng tin cậy 90% (CI 90% theo kiểm định TOST ở mức alpha = 0.05) của tỷ số trung bình nhân GMR (Test / Reference) đối với Cmax và AUC0-t phải nằm hoàn toàn trong khoảng chấp thuận 80.00% - 125.00%.")
     _add_p(doc, "Thông số Tmax được phân tích so sánh bằng phép kiểm định phi tham số Wilcoxon signed-rank test. Báo cáo giá trị sức mạnh thống kê (Power).")
-    _add_p(doc, "11.2. Căn cứ tính cỡ mẫu:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1))
+    _add_p(doc, "11.2. Căn cứ tính cỡ mẫu:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(1), style="Heading 2")
     _add_p(doc, f"Căn cứ cỡ mẫu được xác định dựa trên hệ số biến thiên trong cá thể (CVw), mức ý nghĩa alpha = 0.05, sức mạnh thống kê mong muốn 1 - beta >= 80% (hoặc 90%), tỷ số GMR kỳ vọng trong khoảng 0.95 - 1.05. Theo hướng dẫn của ASEAN, EMA và ICH M13A, số lượng đối tượng có dữ liệu đánh giá được tối thiểu không dưới 12 người. Kế hoạch cỡ mẫu: {c['sample_size_str']}.")
 
     # MỤC 12, 13, 14
-    _add_p(doc, "12. QUẢN LÝ VÀ LƯU TRỮ HỒ SƠ NGHIÊN CỨU", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    word_exhibits(doc, *planning_exhibits(valid_plan), level=3)
+
+    _add_p(doc, "12. Quản lý và lưu trữ hồ sơ nghiên cứu", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, "Tất cả hồ sơ gốc của nghiên cứu (TMF/ISF), bệnh án CRF, dữ liệu sắc ký thô, nhật ký audit trail và tài liệu liên quan được lưu trữ bảo mật tại cơ sở thử nghiệm trong thời gian tối thiểu 5 năm sau khi kết thúc nghiên cứu (hoặc theo quy định hiện hành của Bộ Y tế).")
 
-    _add_p(doc, "13. KIỂM SOÁT CHẤT LƯỢNG VÀ ĐẢM BẢO CHẤT LƯỢNG (QC/QA)", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "13. Kiểm soát chất lượng và đảm bảo chất lượng (QC/QA)", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, "Nghiên cứu tuân thủ hệ thống quản lý chất lượng và các SOP nội bộ của đơn vị. Bộ phận Đảm bảo chất lượng (QA) độc lập tiến hành giám sát định kỳ các khâu lâm sàng, phân tích sinh học và thẩm tra số liệu theo nguyên tắc toàn vẹn dữ liệu ALCOA+.")
 
-    _add_p(doc, "14. ĐÁNH GIÁ TRỰC TIẾP VÀ CHỮ KÝ PHÊ DUYỆT", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "14. Đánh giá trực tiếp và chữ ký phê duyệt", bold=True, font_size=Pt(12), space_before=Pt(10), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, "Đơn vị nghiên cứu chấp thuận việc thanh tra, kiểm tra trực tiếp từ Đơn vị yêu cầu (Nhà tài trợ), Hội đồng Đạo đức và Cơ quan Quản lý Dược có thẩm quyền trên hồ sơ và dữ liệu gốc.")
 
     _add_p(doc, f"TP. Hồ Chí Minh, ngày {c['protocol_date'].split('/')[0]} tháng {c['protocol_date'].split('/')[1]} năm {c['protocol_year']}", italic=True, align=WD_ALIGN_PARAGRAPH.RIGHT, space_before=Pt(12), space_after=Pt(8))
@@ -837,7 +811,7 @@ def docx_protocol_vknt(
     _add_styled_cell(tbl_sig.rows[1], 2, f"\n\n\n\n{c['sponsor']}", s_widths[2], bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
 
     # MỤC 15: TÀI LIỆU THAM KHẢO
-    _add_p(doc, "15. TÀI LIỆU THAM KHẢO", bold=True, font_size=Pt(12), space_before=Pt(16), space_after=Pt(4), color=RGBColor(20, 50, 110))
+    _add_p(doc, "15. Tài liệu tham khảo", bold=True, font_size=Pt(12), space_before=Pt(16), space_after=Pt(4), color=RGBColor(20, 50, 110), style="Heading 1")
     _add_p(doc, "Tiếng Việt:", bold=True, font_size=Pt(10), space_before=Pt(2), space_after=Pt(2))
     refs_vi = [
         "1. Thông tư số 29/2018/TT-BYT ngày 29/10/2018 của Bộ Y tế về 'Quy định về thử thuốc trên lâm sàng'.",
@@ -862,6 +836,9 @@ def docx_protocol_vknt(
     for r in refs_en:
         _add_p(doc, r, space_after=Pt(1))
 
+    for table in doc.tables:
+        format_word_table(table, header=table._tbl not in (tbl_contacts._tbl, tbl_syn._tbl))
+
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
@@ -873,116 +850,12 @@ def pdf_protocol_vknt(
     *,
     valid_plan: dict | None = None,
 ) -> bytes:
-    """Generate PDF Bioequivalence Protocol matching the MOH / VKNT TP.HCM format."""
-    c = build_vknt_protocol_content(project, details, valid_plan=valid_plan)
-    font = _register_pdf_font()
-    styles = getSampleStyleSheet()
-
-    for s_name in ("Title", "Normal", "Heading1", "Heading2"):
-        styles[s_name].fontName = font
-        styles[s_name].textColor = colors.black
-
-    styles["Normal"].fontSize, styles["Normal"].leading = 8.5, 11.5
-    styles["Heading1"].fontSize, styles["Heading1"].leading = 10.5, 14
-    styles["Heading2"].fontSize, styles["Heading2"].leading = 9.5, 12.5
-
-    small_style = ParagraphStyle("StdSmall", fontName=font, fontSize=7.5, leading=10)
-    bold_small = ParagraphStyle("StdBoldSmall", fontName=font, fontSize=7.5, leading=10, fontBold=True)
-
-    def p_text(val: str, style="Normal"):
-        if REQ_USER_INPUT_PREFIX_VI in val or LEGACY_MISSING_VI in val or "[" in val:
-            parts = val.split("[")
-            formatted = escape(parts[0])
-            for part in parts[1:]:
-                if "]" in part:
-                    b_text, rest = part.split("]", 1)
-                    formatted += f"<font color='#B42814'><b>[{escape(b_text)}]</b></font>{escape(rest)}"
-                else:
-                    formatted += f"[{escape(part)}"
-            formatted = formatted.replace("\n", "<br/>")
-            return Paragraph(formatted, styles[style])
-        return Paragraph(escape(val).replace("\n", "<br/>"), styles[style])
-
-    elements = []
-
-    # Title & Header
-    elements.append(Paragraph("BỘ Y TẾ — " + escape(c["institution"].upper()), styles["Heading1"]))
-    elements.append(Paragraph(f"<b>PHỤ LỤC 10.1.1 — ĐỀ CƯƠNG NGHIÊN CỨU TƯƠNG ĐƯƠNG SINH HỌC</b>", styles["Heading1"]))
-    elements.append(Paragraph(f"<b>{escape(c['full_title'])}</b>", styles["Heading2"]))
-    elements.append(Paragraph(f"<font color='#B42814'><b>{STATUS_VI}</b></font>", styles["Normal"]))
-    elements.append(Spacer(1, 6))
-
-    # Summary table
-    syn_data = [
-        [Paragraph(f"<b>Mã đề tài:</b> {escape(c['study_id'])}", small_style), Paragraph(f"<b>Phiên bản:</b> {escape(c['version'])} ({escape(c['protocol_date'])})", small_style)],
-        [Paragraph(f"<b>Đơn vị yêu cầu:</b> {escape(c['sponsor'])}", small_style), Paragraph(f"<b>Đơn vị nghiên cứu:</b> {escape(c['institution'])}", small_style)],
-        [Paragraph(f"<b>Thuốc thử (T):</b> {escape(c['test_prod'])} ({escape(c['test_strength'])})", small_style), Paragraph(f"<b>Thuốc đối chứng (R):</b> {escape(c['ref_prod'])} ({escape(c['ref_strength'])})", small_style)],
-        [Paragraph(f"<b>Thiết kế:</b> {escape(c['design_str'])}", small_style), Paragraph(f"<b>Cỡ mẫu:</b> {escape(c['sample_size_str'])}", small_style)],
-    ]
-    t_syn = Table(syn_data, colWidths=[8.0 * cm, 8.5 * cm])
-    t_syn.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.35, colors.grey),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.whitesmoke),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    elements.append(t_syn)
-    elements.append(Spacer(1, 8))
-
-    # 14 Sections summary in PDF
-    for num, title in VKNT_PROTOCOL_SECTIONS:
-        elements.append(KeepTogether([
-            Paragraph(f"<b>{num}. {escape(title)}</b>", styles["Heading1"]),
-            HRFlowable(width="100%", thickness=0.5, color=colors.navy, spaceBefore=1, spaceAfter=4),
-        ]))
-        if num == "1":
-            elements.append(p_text(f"Nghiên cứu được phê duyệt bởi Hội đồng Đạo đức trong nghiên cứu y sinh học cơ sở tuân thủ Thông tư 45/2017/TT-BYT, Thông tư 29/2018/TT-BYT và Tuyên ngôn Helsinki. Mọi đối tượng tự nguyện ký Phiếu chấp thuận (ICF) trước khi tham gia."))
-        elif num == "2":
-            elements.append(p_text(f"Tổng quan đặc tính dược lý và dược động học của hoạt chất {c['active_ing']} theo Dược thư Quốc gia Việt Nam, bao gồm hấp thu, Cmax, Tmax, chuyển hóa và thải trừ."))
-        elif num == "3":
-            elements.append(p_text(f"Mục tiêu: Đánh giá tương đương sinh học in vivo giữa {c['test_prod']} và {c['ref_prod']} qua các thông số {', '.join(c['primary_endpoints'])} và theo dõi an toàn trên NTN."))
-        elif num == "4":
-            elements.append(p_text(f"Thiết kế: {c['design_str']}, {c['single_dose_str']}, {c['fed_str']}. Thời gian washout: {c['washout_val']}."))
-        elif num == "5":
-            elements.append(p_text("Tiêu chuẩn chọn lựa: NTN khỏe mạnh 18-50 tuổi, BMI 18-27 kg/m², mạch, huyết áp và các xét nghiệm huyết học, sinh hóa, nước tiểu trong giới hạn bình thường; âm tính HIV, HBsAg, HCV."))
-        elif num == "6":
-            elements.append(p_text("Quyền tự nguyện rút khỏi nghiên cứu của NTN và tiêu chí ngừng tham gia theo quyết định của Nghiên cứu viên."))
-        elif num == "7":
-            elements.append(p_text(f"Uống thuốc với 240 mL nước, ngồi thẳng 30 phút. Kiểm soát chặt chẽ chế độ ăn uống chuẩn hóa ({VKNT_MEAL_STANDARDIZED[-1][2]}) và kiêng cữ rượu bia, cà phê, nước bưởi 48 giờ."))
-        elif num == "8":
-            elements.append(p_text(f"Lấy mẫu máu: {c['sampling_val']}. Định lượng bằng LC-MS/MS theo ICH M10. Phân tích NCA xác định Cmax, AUC0-t, AUC0-inf, Tmax, t1/2, Kel. Kế hoạch ISR."))
-        elif num == "9":
-            elements.append(p_text("Ngẫu nhiên hóa theo khối; làm mù phòng phân tích; kiểm soát xuất nhập và lưu trữ thuốc theo SOP."))
-        elif num == "10":
-            elements.append(p_text("Theo dõi và xử trí biến cố bất lợi (AE/SAE); quy trình cấp cứu và báo cáo khẩn cấp cho Hội đồng Đạo đức và Cơ quan Quản lý Dược trong 24 giờ."))
-        elif num == "11":
-            elements.append(p_text("Kế hoạch phân tích thống kê: ANOVA ln-scale, khoảng tin cậy 90% của GMR (T/R) nằm trong [80.00% - 125.00%], Wilcoxon cho Tmax. Sức mạnh thống kê Power >= 80%."))
-        elif num in ("12", "13", "14"):
-            elements.append(p_text("Lưu trữ hồ sơ tối thiểu 5 năm theo nguyên tắc ALCOA+; đảm bảo chất lượng QA/QC; cam kết chấp thuận thanh tra trực tiếp trên hồ sơ gốc."))
-        elif num == "15":
-            elements.append(p_text("Tuân thủ hướng dẫn Thông tư 29/2018/TT-BYT, ASEAN BE Guideline, EMA BE Guideline, ICH M10, ICH M13A và US-FDA."))
-        elements.append(Spacer(1, 4))
-
-    out = io.BytesIO()
-
-    def page_drawer(canvas, doc_obj):
-        canvas.setFont(font, 7)
-        canvas.drawString(1.6 * cm, 28.5 * cm, f"Đề cương {c['protocol_code']}  |  {CONTROLLED_LABEL}")
-        canvas.drawString(1.6 * cm, 1.0 * cm, software_attribution("vi"))
-        canvas.drawRightString(19.2 * cm, 1.0 * cm, f"{c['study_id']} | Trang {doc_obj.page}")
-
-    SimpleDocTemplate(
-        out,
-        pagesize=(21 * cm, 29.7 * cm),
-        leftMargin=2 * cm,
-        rightMargin=2 * cm,
-        topMargin=2 * cm,
-        bottomMargin=2 * cm,
-        title=f"Đề cương BE - {c['study_id']}",
-    ).build(elements, onFirstPage=page_drawer, onLaterPages=page_drawer)
-
-    return out.getvalue()
+    """Render the complete standard protocol in PDF with a hierarchical outline."""
+    return standard_template_pdf(
+        docx_protocol_vknt(project, details, valid_plan=valid_plan),
+        f"Đề cương BE - {project.study.study_id}",
+        footer=software_attribution("vi"),
+    )
 
 
 def blank_protocol_vknt() -> bytes:

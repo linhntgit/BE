@@ -74,6 +74,7 @@ def test_pk_reports_have_real_figures_toc_and_unicode(multiple):
     full_text = "\n".join(page.get_text() for page in pdf)
     assert "MỤC LỤC" in toc_text
     assert "Tóm tắt phân tích" in toc_text
+    assert any(title.startswith("1. Tóm tắt") and level == 1 for level, title, _ in pdf.get_toc())
     assert "Kiểm thử tiếng Việt" in full_text
     assert "SHA-256" in full_text
     assert sum(len(page.get_images(full=True)) for page in pdf) >= 2

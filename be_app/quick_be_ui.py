@@ -8,6 +8,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from be_app.analysis_report_content import quick_reports
 from be_app.demo_scenarios import QUICK_CASES, quick_frame
 from be_app.domain import NcaConfig, digest
 from be_app.field_help import get_field_description, render_table_legend, table_column_config
@@ -22,7 +23,11 @@ from be_app.quick_be import (
 )
 from be_app.regulations import RULES
 from be_app.table_editor import render_persistent_editor, validate_structure
-from be_app.workflow_project import export_workflow_project, import_workflow_project, validate_project_filename
+from be_app.workflow_project import (
+    export_workflow_project,
+    import_workflow_project,
+    validate_project_filename,
+)
 
 LABELS = {
     "subject_id": "Subject", "sequence": "Sequence", "period": "Period",
@@ -66,6 +71,25 @@ def _quick_excel_export(result, identity: str) -> None:
                            file_name="Quick_BE_Review.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            on_click="ignore", key="quick_download")
+
+
+def _quick_document_export(result, identity, design, figure):
+    if st.button("Chuẩn bị báo cáo Word và PDF", key="quick_prepare_documents"):
+        try:
+            documents = quick_reports(result, design, figure)
+        except (ValueError, OSError, RuntimeError) as exc:
+            st.error(f"Không thể tạo báo cáo BE nhanh: {exc}")
+        else:
+            st.session_state["quick_documents_cached"] = (identity, documents)
+    cached = st.session_state.get("quick_documents_cached")
+    if cached and cached[0] == identity:
+        for (ext, mime), content in zip((
+            ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("pdf", "application/pdf"),
+        ), cached[1], strict=True):
+            st.download_button(f"Tải báo cáo BE nhanh ({ext.upper()})", content,
+                               f"Bao_cao_BE_nhanh.{ext}", mime=mime, on_click="ignore",
+                               key=f"quick_download_{ext}")
 
 
 def quick_be_page(project_controls=None) -> str | None:
@@ -440,6 +464,7 @@ def quick_be_page(project_controls=None) -> str | None:
                        if c in result.nca]
             st.dataframe(result.nca[nca_columns], hide_index=True, column_config=table_column_config(nca_columns))
             render_table_legend(nca_columns, title="ℹ️ Chú thích thông số bảng NCA")
+    fig = None
     if result.concentrations is not None:
         with st.expander("Đường cong nồng độ–thời gian"):
             display = result.concentrations.copy()
@@ -449,7 +474,7 @@ def quick_be_page(project_controls=None) -> str | None:
                           color_discrete_map={"T": "#1f77b4", "R": "#d62728"},
                           line_group="Profile", markers=True,
                           hover_data=["subject_id", "period", "sequence"],
-                          labels={"actual_time_h": "Thời gian (giờ)", "concentration": f"Cplasma ({unit})", "treatment": "Thuốc"})
+                          labels={"actual_time_h": "Thời gian (giờ)", "concentration": "Cplasma (ng/mL)", "treatment": "Thuốc"})
             fig.update_layout(template="plotly_white", legend_title_text="Thuốc")
             st.plotly_chart(fig, width="stretch")
     with st.expander("Chi tiết thống kê / ANOVA / đánh giá tiêu chí"):
@@ -460,4 +485,5 @@ def quick_be_page(project_controls=None) -> str | None:
     st.caption("SHA256 dữ liệu: " + result.provenance["source_sha256"] +
                " · Quy tắc: " + rule_id + " · Engine phát triển, chưa qualified.")
     _quick_excel_export(result, identity)
+    _quick_document_export(result, identity, design, fig)
     return "results"

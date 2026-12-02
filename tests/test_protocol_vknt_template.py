@@ -106,22 +106,23 @@ def test_docx_protocol_vknt_complete_structure(synthetic_protocol_project):
     # Table 8: Signatures & Approvals
     assert any("NGHIÊN CỨU VIÊN CHÍNH" in cell.text for row in doc.tables[7].rows for cell in row.cells)
 
-    # 3. Check All 14 Main Sections
-    assert "1. ĐẠO ĐỨC TRONG NGHIÊN CỨU" in all_text
-    assert "2. TỔNG QUAN VỀ FEXOFENADIN" in all_text
-    assert "3. MỤC TIÊU NGHIÊN CỨU" in all_text
-    assert "4. THIẾT KẾ NGHIÊN CỨU" in all_text
-    assert "5. TUYỂN CHỌN NGƯỜI TÌNH NGUYỆN (NTN)" in all_text
-    assert "6. RÚT KHỎI NGHIÊN CỨU" in all_text
-    assert "7. QUY TRÌNH CHO UỐNG THUỐC VÀ KIỂM SOÁT ĂN UỐNG" in all_text
-    assert "8. KẾ HOẠCH THỰC HIỆN VÀ PHÂN TÍCH" in all_text
-    assert "9. QUẢN LÝ VÀ BẢO QUẢN THUỐC NGHIÊN CỨU" in all_text
-    assert "10. THEO DÕI VÀ XỬ TRÍ BIẾN CỐ BẤT LỢI (AE / SAE)" in all_text
-    assert "11. KẾ HOẠCH PHÂN TÍCH THỐNG KÊ (SAP) VÀ CỠ MẪU" in all_text
-    assert "12. QUẢN LÝ VÀ LƯU TRỮ HỒ SƠ NGHIÊN CỨU" in all_text
-    assert "13. KIỂM SOÁT CHẤT LƯỢNG VÀ ĐẢM BẢO CHẤT LƯỢNG (QC/QA)" in all_text
-    assert "14. ĐÁNH GIÁ TRỰC TIẾP VÀ CHỮ KÝ PHÊ DUYỆT" in all_text
-    assert "15. TÀI LIỆU THAM KHẢO" in all_text
+    # Verify the complete main hierarchy using native Word styles.
+    main = [p.text.upper() for p in doc.paragraphs if p.style.name == "Heading 1"]
+    assert "1. ĐẠO ĐỨC TRONG NGHIÊN CỨU" in main
+    assert "2. TỔNG QUAN VỀ FEXOFENADIN HCL" in main
+    assert "3. MỤC TIÊU NGHIÊN CỨU" in main
+    assert "4. THIẾT KẾ NGHIÊN CỨU" in main
+    assert "5. TUYỂN CHỌN NGƯỜI TÌNH NGUYỆN (NTN)" in main
+    assert "6. RÚT KHỎI NGHIÊN CỨU" in main
+    assert "7. QUY TRÌNH CHO UỐNG THUỐC VÀ KIỂM SOÁT ĂN UỐNG" in main
+    assert "8. KẾ HOẠCH THỰC HIỆN VÀ PHÂN TÍCH" in main
+    assert "9. QUẢN LÝ VÀ BẢO QUẢN THUỐC NGHIÊN CỨU" in main
+    assert "10. THEO DÕI VÀ XỬ TRÍ BIẾN CỐ BẤT LỢI (AE / SAE)" in main
+    assert "11. KẾ HOẠCH PHÂN TÍCH THỐNG KÊ (SAP) VÀ CỠ MẪU" in main
+    assert "12. QUẢN LÝ VÀ LƯU TRỮ HỒ SƠ NGHIÊN CỨU" in main
+    assert "13. KIỂM SOÁT CHẤT LƯỢNG VÀ ĐẢM BẢO CHẤT LƯỢNG (QC/QA)" in main
+    assert "14. ĐÁNH GIÁ TRỰC TIẾP VÀ CHỮ KÝ PHÊ DUYỆT" in main
+    assert "15. TÀI LIỆU THAM KHẢO" in main
 
     # 4. Check that missing information is conspicuously marked with placeholders
     assert REQ_USER_INPUT_PREFIX_VI in all_text
@@ -135,7 +136,9 @@ def test_pdf_protocol_vknt(synthetic_protocol_project):
 
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
         assert len(doc) >= 2
-        text = "\n".join(page.get_text() for page in doc)
+        text = " ".join(" ".join(page.get_text().split()) for page in doc)
+        assert any(level == 3 for level, _, _ in doc.get_toc())
+        assert "1024 kcal" in text
         assert "PHỤ LỤC 10.1.1" in text
         assert "ĐỀ CƯƠNG NGHIÊN CỨU TƯƠNG ĐƯƠNG SINH HỌC" in text
         assert "BE-DEMO-01" in text
